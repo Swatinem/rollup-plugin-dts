@@ -7,6 +7,7 @@ import {
   createIIFE,
   createReference,
   createReturn,
+  getBindingIdentifiers,
   type Range,
   withStartEnd,
 } from "./astHelpers.js";
@@ -204,6 +205,36 @@ export class DeclarationScope {
       return this.pushReference(this.convertPropertyAccess(expression));
     }
     throw new UnsupportedSyntaxError(expression);
+  }
+
+  convertBindingName(name: ts.BindingName, trackShorthand = false) {
+    if (ts.isIdentifier(name)) return;
+    for (const element of name.elements) {
+      if (ts.isOmittedExpression(element)) continue;
+      this.convertComputedPropertyName({ name: element.propertyName });
+      if (
+        trackShorthand && ts.isObjectBindingPattern(name) &&
+        !element.propertyName && !element.dotDotDotToken && ts.isIdentifier(element.name)
+      ) {
+        // Render object shorthand as a virtual shorthand property as well.
+        // Rollup then expands `{ name }` to `{ name: renamed }` only if the
+        // binding is actually renamed, keeping the source property key.
+        const property = withStartEnd<ESTree.Property>({
+          type: "Property",
+          key: createIdentifier(element.name),
+          value: createIdentifier(element.name),
+          kind: "init",
+          method: false,
+          shorthand: true,
+          computed: false,
+        }, element.name);
+        this.pushReference(withStartEnd<ESTree.ObjectExpression>({
+          type: "ObjectExpression",
+          properties: [property],
+        }, element.name));
+      }
+      this.convertBindingName(element.name, trackShorthand);
+    }
   }
 
   convertParametersAndType(node: ts.SignatureDeclarationBase) {
@@ -409,11 +440,7 @@ export class DeclarationScope {
       }
       if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
-          if (ts.isIdentifier(decl.name)) {
-            this.pushTypeVariable(decl.name);
-          } else {
-            throw new UnsupportedSyntaxError(decl, "non-Identifier name not supported");
-          }
+          for (const id of getBindingIdentifiers(decl.name)) this.pushTypeVariable(id);
         }
         continue;
       }
@@ -449,6 +476,7 @@ export class DeclarationScope {
     for (const stmt of statements) {
       if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
+          this.convertBindingName(decl.name);
           if (decl.type) {
             this.convertTypeNode(decl.type);
           }

@@ -4,6 +4,37 @@ import { UnsupportedSyntaxError } from "./errors.js";
 
 let IDs = 1;
 
+/** The names bound by a variable declaration, rather than its property keys. */
+export function getBindingIdentifiers(name: ts.BindingName): ts.Identifier[] {
+  if (ts.isIdentifier(name)) {
+    return [name];
+  }
+  return name.elements.flatMap((element) =>
+    ts.isOmittedExpression(element) ? [] : getBindingIdentifiers(element.name),
+  );
+}
+
+/**
+ * A binding pattern is one indivisible declaration range. Names sharing that
+ * range (including any other declarations of those names) must stay together.
+ */
+export function getBindingGroups(sourceFile: ts.SourceFile): Map<string, Set<string>> {
+  const groups = new Map<string, Set<string>>();
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name)) continue;
+      const names = getBindingIdentifiers(decl.name).map((id) => id.text);
+      const group = new Set(names);
+      for (const name of names) {
+        for (const member of groups.get(name) ?? []) group.add(member);
+      }
+      for (const name of group) groups.set(name, group);
+    }
+  }
+  return groups;
+}
+
 /**
  * Create a new `Program` for the given `node`:
  */
