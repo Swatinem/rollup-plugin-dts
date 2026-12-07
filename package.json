@@ -48,7 +48,7 @@
     "trailingComma": "all"
   },
   "devDependencies": {
-    "@babel/code-frame": "^8.0.6",
+    "@babel/code-frame": "^8.1.5",
     "@jridgewell/trace-mapping": "^0.3.31",
     "@types/babel__code-frame": "^7.27.0",
     "@types/convert-source-map": "^2.0.3",
@@ -58,7 +58,7 @@
     "@types/react": "^19.3.3",
     "@typescript/native": "npm:typescript@^7.0.2",
     "c8": "^12.0.0",
-    "rollup": "4.69.0",
+    "rollup": "4.70.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "peerDependencies": {
@@ -72,7 +72,7 @@
     }
   },
   "optionalDependencies": {
-    "@babel/code-frame": "^8.0.6"
+    "@babel/code-frame": "^8.1.5"
   },
   "dependencies": {
     "@jridgewell/remapping": "^2.3.5",
