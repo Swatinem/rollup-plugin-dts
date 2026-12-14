@@ -54,11 +54,11 @@
     "@types/convert-source-map": "^2.0.3",
     "@types/d3-drag": "^3.0.7",
     "@types/estree": "1.0.11",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "@typescript/native": "npm:typescript@^7.0.2",
     "c8": "^12.0.0",
-    "rollup": "4.70.0",
+    "rollup": "4.71.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "peerDependencies": {
@@ -82,7 +82,7 @@
   },
   "overrides": {
     "c8": {
-      "yargs": "^18.2.0"
+      "yargs": "^18.2.1"
     }
   }
 }
