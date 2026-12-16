@@ -1,0 +1,11 @@
+declare const unrelated: boolean;
+declare const flag: boolean;
+type width = number;
+declare const [width, height]: [number, string];
+type height = string;
+declare const {depth}: {depth: symbol};
+type depth = symbol;
+declare const end: symbol;
+declare var [x, y]: [number, string];
+declare var [x, z]: [number, boolean];
+export { width as WidthType, depth, end, flag, height, unrelated, width, x, y, z };

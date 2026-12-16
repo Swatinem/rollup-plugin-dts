@@ -1,6 +1,13 @@
 import type * as ESTree from "estree";
 import ts from "typescript";
-import { convertExpression, createIdentifier, createProgram, withStartEnd } from "./astHelpers.js";
+import {
+  convertExpression,
+  createIdentifier,
+  createProgram,
+  getBindingGroups,
+  getBindingIdentifiers,
+  withStartEnd,
+} from "./astHelpers.js";
 import { DeclarationScope } from "./DeclarationScope.js";
 import { UnsupportedSyntaxError } from "./errors.js";
 
@@ -19,28 +26,31 @@ export function convert({ sourceFile }: ConvertInput): ConvertOutput {
   return transformer.transform();
 }
 
+function getDeclarationIdentifiers(stmt: ts.Statement): ts.Identifier[] {
+  if (ts.isVariableStatement(stmt)) {
+    return stmt.declarationList.declarations.flatMap((decl) => getBindingIdentifiers(decl.name));
+  }
+  if (
+    (ts.isEnumDeclaration(stmt) ||
+      ts.isFunctionDeclaration(stmt) ||
+      ts.isClassDeclaration(stmt) ||
+      ts.isInterfaceDeclaration(stmt) ||
+      ts.isTypeAliasDeclaration(stmt) ||
+      ts.isModuleDeclaration(stmt) ||
+      ts.isImportEqualsDeclaration(stmt)) &&
+    stmt.name &&
+    ts.isIdentifier(stmt.name)
+  ) {
+    return [stmt.name];
+  }
+  return [];
+}
+
 function collectTopLevelNames(sourceFile: ts.SourceFile): Set<string> {
   const names = new Set<string>();
   for (const stmt of sourceFile.statements) {
-    if (
-      (ts.isEnumDeclaration(stmt) ||
-        ts.isFunctionDeclaration(stmt) ||
-        ts.isClassDeclaration(stmt) ||
-        ts.isInterfaceDeclaration(stmt) ||
-        ts.isTypeAliasDeclaration(stmt) ||
-        ts.isModuleDeclaration(stmt) ||
-        ts.isImportEqualsDeclaration(stmt)) &&
-      stmt.name &&
-      ts.isIdentifier(stmt.name)
-    ) {
-      names.add(stmt.name.text);
-    } else if (ts.isVariableStatement(stmt)) {
-      for (const decl of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) {
-          names.add(decl.name.text);
-        }
-      }
-    } else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+    for (const id of getDeclarationIdentifiers(stmt)) names.add(id.text);
+    if (ts.isImportDeclaration(stmt) && stmt.importClause) {
       const { name, namedBindings } = stmt.importClause;
       if (name) {
         names.add(name.text);
@@ -59,15 +69,54 @@ function collectTopLevelNames(sourceFile: ts.SourceFile): Set<string> {
   return names;
 }
 
+interface DeclarationGroup {
+  ids: Map<string, ts.Identifier>;
+  range: { start: number; end: number };
+  lastStatement: ts.Statement;
+}
+
+function collectDeclarationGroups(sourceFile: ts.SourceFile) {
+  const bindingGroups = getBindingGroups(sourceFile);
+  const result = new Map<string, DeclarationGroup>();
+  if (!bindingGroups.size) return result;
+  const groups = new Map<Set<string>, DeclarationGroup>();
+  for (const [index, stmt] of sourceFile.statements.entries()) {
+    if (ts.isImportEqualsDeclaration(stmt) || (stmt.flags & ts.NodeFlags.GlobalAugmentation)) continue;
+    for (const id of getDeclarationIdentifiers(stmt)) {
+      const members = bindingGroups.get(id.text);
+      if (!members) continue;
+      let group = groups.get(members);
+      if (!group) {
+        group = {
+          ids: new Map(),
+          range: { start: stmt.getFullStart(), end: stmt.getEnd() },
+          lastStatement: stmt,
+        };
+        groups.set(members, group);
+      }
+      if (group.lastStatement !== stmt && group.lastStatement !== sourceFile.statements[index - 1]) {
+        throw new UnsupportedSyntaxError(stmt, "Binding declarations must be contiguous after preprocessing");
+      }
+      group.lastStatement = stmt;
+      group.range.end = stmt.getEnd();
+      if (!group.ids.has(id.text)) group.ids.set(id.text, id);
+      result.set(id.text, group);
+    }
+  }
+  return result;
+}
+
 class Transformer {
   ast: ESTree.Program;
 
   declarations = new Map<string, DeclarationScope>();
   topLevelNames: Set<string>;
+  declarationGroups: Map<string, DeclarationGroup>;
 
   constructor(public sourceFile: ts.SourceFile) {
     this.ast = createProgram(sourceFile);
     this.topLevelNames = collectTopLevelNames(sourceFile);
+    this.declarationGroups = collectDeclarationGroups(sourceFile);
     for (const stmt of sourceFile.statements) {
       this.convertStatement(stmt);
     }
@@ -91,6 +140,26 @@ class Transformer {
       return scope;
     }
 
+    const group = this.declarationGroups.get(id.text);
+    if (group) {
+      if (!this.declarations.has(id.text)) {
+        // Preprocessing has made the group's statements contiguous. Only one
+        // virtual function owns the text range; the other bindings have empty
+        // ranges but real identifier positions. A cycle of references keeps
+        // the declaration intact if any of its bindings is used.
+        const ids = [...group.ids.values()];
+        for (const [index, binding] of ids.entries()) {
+          const range = index === 0 ? group.range : { start: group.range.end, end: group.range.end };
+          const scope = new DeclarationScope({ id: binding, range, topLevelNames: this.topLevelNames });
+          scope.pushIdentifierReference(ids[(index + 1) % ids.length]!);
+          this.pushStatement(scope.declaration);
+          this.declarations.set(binding.text, scope);
+        }
+      }
+      const scope = this.declarations.get(id.text)!;
+      if (group.ids.get(id.text) !== id) scope.pushIdentifierReference(id);
+      return scope;
+    }
     const name = id.getText();
     // We have re-ordered and grouped declarations in `reorderStatements`,
     // so we can assume same-name statements are next to each other, so we just
@@ -232,11 +301,17 @@ class Transformer {
       throw new UnsupportedSyntaxError(node, "VariableStatement with more than one declaration not yet supported");
     }
     for (const decl of declarations) {
-      if (!ts.isIdentifier(decl.name)) {
-        throw new UnsupportedSyntaxError(node, "VariableDeclaration must have a name");
+      const [name, ...otherNames] = getBindingIdentifiers(decl.name);
+      if (!name) {
+        this.removeStatement(node);
+        continue;
       }
 
-      const scope = this.createDeclaration(node, decl.name);
+      const scope = this.createDeclaration(node, name);
+      for (const id of otherNames) {
+        this.createDeclaration(node, id);
+      }
+      scope.convertBindingName(decl.name, true);
       scope.convertTypeNode(decl.type);
 
       // Track references in the initializer (e.g., for object literals)

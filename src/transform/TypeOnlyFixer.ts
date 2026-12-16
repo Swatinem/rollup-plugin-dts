@@ -2,6 +2,7 @@ import MagicString from "magic-string";
 import ts from "typescript";
 import { parse } from "../helpers.js";
 import { LanguageService } from "./languageService.js";
+import { getBindingIdentifiers } from "./astHelpers.js";
 
 type ImportDeclarationWithClause = ts.ImportDeclaration & Required<Pick<ts.ImportDeclaration, 'importClause'>>;
 type ExportDeclarationWithClause = ts.ExportDeclaration & Required<Pick<ts.ExportDeclaration, 'exportClause'>>;
@@ -224,9 +225,7 @@ export class TypeOnlyFixer {
       ) {
         if (ts.isVariableStatement(node)) {
           for (const declaration of node.declarationList.declarations) {
-            if (ts.isIdentifier(declaration.name)) {
-              this.values.add(declaration.name.text);
-            }
+            for (const id of getBindingIdentifiers(declaration.name)) this.values.add(id.text);
           }
         } else {
           if (node.name) {

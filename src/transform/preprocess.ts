@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import MagicString from "magic-string";
 import ts from "typescript";
-import { matchesModifier } from "./astHelpers.js";
+import { getBindingGroups, getBindingIdentifiers, matchesModifier } from "./astHelpers.js";
 import { UnsupportedSyntaxError } from "./errors.js";
 import { createTypeOnlyName, createTypeOnlyReExportName } from './TypeOnlyFixer.js'
 import { encodeResolvedModule } from "./ModuleDeclarationFixer.js";
@@ -72,6 +72,7 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
   const inlineImports = new Map<string, string>();
   /** The ranges that each name covers, for re-ordering. */
   const nameRanges = new Map<string, Array<Range>>();
+  const bindingGroups = getBindingGroups(sourceFile);
 
   /**
    * Pass 1:
@@ -141,7 +142,7 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
           exportedNames.add(name);
         }
         if (!(node.flags & ts.NodeFlags.GlobalAugmentation)) {
-          pushNamedNode(name, [getStart(node), getEnd(node)]);
+          pushNamedNode(name, [getStart(node), getEnd(node)], ts.isIdentifier(node.name) ? node.name.text : name);
         }
       }
 
@@ -160,8 +161,8 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
       // collect all the names, also check if they are exported
       const isExport = matchesModifier(node, ts.ModifierFlags.Export);
       for (const decl of node.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) {
-          const name = decl.name.getText();
+        for (const id of getBindingIdentifiers(decl.name)) {
+          const name = id.getText();
           declaredNames.add(name);
           if (treatAsGlobalModule || isExport) {
             exportedNames.add(name);
@@ -174,17 +175,19 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
       // collect the ranges for re-ordering
       if (declarations.length === 1) {
         const decl = declarations[0]!;
-        if (ts.isIdentifier(decl.name)) {
-          pushNamedNode(decl.name.getText(), [getStart(node), getEnd(node)]);
-        }
+        const name = getBindingIdentifiers(decl.name)[0];
+        if (name) pushNamedNode(name.getText(), [getStart(node), getEnd(node)], name.text);
       } else {
         // we do reordering after splitting
         const decls = declarations.slice();
         const first = decls.shift()!;
-        pushNamedNode(first.name.getText(), [getStart(node), first.getEnd()]);
+        const name = getBindingIdentifiers(first.name)[0];
+        if (name) pushNamedNode(name.getText(), [getStart(node), first.getEnd()], name.text);
         for (const decl of decls) {
-          if (ts.isIdentifier(decl.name)) {
-            pushNamedNode(decl.name.getText(), [decl.getFullStart(), decl.getEnd()]);
+          const name = getBindingIdentifiers(decl.name)[0];
+          if (name) {
+            const end = decl === declarations[declarations.length - 1] ? getEnd(node) : decl.getEnd();
+            pushNamedNode(name.getText(), [decl.getFullStart(), end], name.text);
           }
         }
       }
@@ -582,7 +585,8 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
     return name;
   }
 
-  function pushNamedNode(name: string, range: Range) {
+  function pushNamedNode(name: string, range: Range, normalizedName = name) {
+    name = bindingGroups.get(normalizedName)?.values().next().value ?? name;
     let nodes = nameRanges.get(name);
     if (!nodes) {
       nodes = [range];

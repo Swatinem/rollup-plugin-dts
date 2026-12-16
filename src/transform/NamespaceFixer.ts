@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { getBindingIdentifiers } from "./astHelpers.js";
 import { UnsupportedSyntaxError } from "./errors.js";
 
 /**
@@ -163,7 +164,7 @@ export class NamespaceFixer {
       const decl = declarations[0]!;
       const name = decl.name.getText();
       if (!decl.initializer || !ts.isCallExpression(decl.initializer)) {
-        addItem(name, { value: true });
+        for (const id of getBindingIdentifiers(decl.name)) addItem(id.getText(), { value: true });
         continue;
       }
       const obj = decl.initializer.arguments[0]!;

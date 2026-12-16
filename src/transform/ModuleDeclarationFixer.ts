@@ -3,6 +3,7 @@ import ts from "typescript";
 import MagicString from "magic-string";
 import type { RenderedChunk } from "rollup";
 import { parse } from "../helpers.js";
+import { getBindingIdentifiers } from "./astHelpers.js";
 
 const RESOLVED_MODULE_PREFIX = "dts-resolved:";
 const RESOLVED_MODULE_COMMENT = new RegExp(`\\/\\*${RESOLVED_MODULE_PREFIX}(.+?)\\*\\/`);
@@ -42,9 +43,7 @@ function getAugmentedNames(body: ts.ModuleBlock) {
       names.push(statement.name.text);
     } else if (ts.isVariableStatement(statement)) {
       for (const declaration of statement.declarationList.declarations) {
-        if (ts.isIdentifier(declaration.name)) {
-          names.push(declaration.name.text);
-        }
+        for (const id of getBindingIdentifiers(declaration.name)) names.push(id.text);
       }
     }
   }
