@@ -20,6 +20,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+        # test against TypeScript 7.1+ and its compiler API
       - run: npm test
       # the codecov uploader only runs on unix,
       # frequently hangs for whatever reason,
@@ -30,9 +31,14 @@ jobs:
         continue-on-error: true
         run: bash <(curl -s https://codecov.io/bash) -t ${{secrets.CODECOV_TOKEN}} -B ${{ github.ref }} -f coverage/coverage-final.json
 
+      # test against TypeScript 6; the `@typescript/native` devDependency keeps a
+      # TypeScript 7.1 install for the typescript-loader and downstream tests
+      - run: npm install --no-save typescript@6
+      # aka `npm test` without the `pretest/build`
+      - run: node .build/tests/index.js
+
       # test against TypeScript 5
       - run: npm install typescript@5
-      # aka `npm test` without the `pretest/build`
       - run: node .build/tests/index.js
 
       # test the minimum supported peer dependency version

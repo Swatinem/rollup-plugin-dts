@@ -2,7 +2,8 @@ import * as path from "node:path";
 import type { OutputBundle, OutputChunk, SourceMap } from "rollup";
 import remapping from "@jridgewell/remapping";
 import type { RawSourceMap } from "@jridgewell/remapping";
-import ts from "typescript";
+import type * as ts from "typescript/ast";
+import { ast } from "../typescript/index.js";
 import MagicString from "magic-string";
 import { parse } from "../helpers.js";
 
@@ -157,18 +158,18 @@ function analyzeChunk(
 
   for (const statement of source.statements) {
     if (
-      ts.isImportDeclaration(statement) &&
+      ast.isImportDeclaration(statement) &&
       !statement.importClause?.name &&
-      ts.isStringLiteral(statement.moduleSpecifier) &&
+      ast.isStringLiteral(statement.moduleSpecifier) &&
       statement.importClause?.namedBindings &&
-      ts.isNamedImports(statement.importClause.namedBindings)
+      ast.isNamedImports(statement.importClause.namedBindings)
     ) {
       const moduleSpecifier = statement.moduleSpecifier.text;
       const quote = statement.moduleSpecifier.getText(source).startsWith('"') ? '"' : "'";
       const specifiers = statement.importClause.namedBindings.elements.map((element) => {
         const specifier = {
           importedName: element.propertyName?.text || element.name.text,
-          isTypeOnly: element.isTypeOnly || statement.importClause?.isTypeOnly || false,
+          isTypeOnly: element.isTypeOnly || (!!statement.importClause && ast.isTypeOnlyImportClause(statement.importClause)),
           localName: element.name.text,
         };
         importedBindings.set(specifier.localName, {
@@ -180,7 +181,7 @@ function analyzeChunk(
       });
 
       importStatements.push({
-        isTypeOnly: statement.importClause.isTypeOnly,
+        isTypeOnly: ast.isTypeOnlyImportClause(statement.importClause),
         moduleSpecifier,
         quote,
         specifiers,
@@ -189,7 +190,7 @@ function analyzeChunk(
       continue;
     }
 
-    if (!ts.isExportDeclaration(statement) || !statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)) {
+    if (!ast.isExportDeclaration(statement) || !statement.moduleSpecifier || !ast.isStringLiteral(statement.moduleSpecifier)) {
       continue;
     }
 
@@ -198,7 +199,7 @@ function analyzeChunk(
       continue;
     }
 
-    if (!ts.isNamedExports(statement.exportClause)) {
+    if (!ast.isNamedExports(statement.exportClause)) {
       continue;
     }
 
@@ -217,10 +218,10 @@ function analyzeChunk(
 
   for (const statement of source.statements) {
     if (
-      !ts.isExportDeclaration(statement) ||
+      !ast.isExportDeclaration(statement) ||
       statement.moduleSpecifier ||
       !statement.exportClause ||
-      !ts.isNamedExports(statement.exportClause)
+      !ast.isNamedExports(statement.exportClause)
     ) {
       continue;
     }

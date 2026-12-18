@@ -1,0 +1,6 @@
+{
+  // keeps the fixtures from using the repository's tsconfig.json, which older TypeScript versions cannot parse
+  "compilerOptions": {
+    "strict": true
+  }
+}

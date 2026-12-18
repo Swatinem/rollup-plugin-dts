@@ -1,4 +1,5 @@
-import ts from "typescript";
+import type * as ts from "typescript/ast";
+import { backend } from "./typescript/index.js";
 
 export const TS_EXTENSIONS = /\.([cm]ts|[tj]sx?)$/;
 
@@ -17,5 +18,5 @@ export function getDeclarationId(path: string) {
 }
 
 export function parse(fileName: string, code: string): ts.SourceFile {
-  return ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, true);
+  return backend.parse(fileName, code);
 }

@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import MagicString from "magic-string";
-import ts from "typescript";
+import type * as ts from "typescript/ast";
+import { ast } from "../typescript/index.js";
 import { matchesModifier } from "./astHelpers.js";
 import { UnsupportedSyntaxError } from "./errors.js";
 import { createTypeOnlyName, createTypeOnlyReExportName } from './TypeOnlyFixer.js'
@@ -22,8 +23,8 @@ interface PreProcessOutput {
 
 function preProcessNamespaceBody(body: ts.ModuleBlock | ts.ModuleDeclaration, code: MagicString, sourceFile: ts.SourceFile) {
   // Recurse through dotted namespace chain (e.g. `namespace A.B.C {}`)
-  if (ts.isModuleDeclaration(body)) {
-    if (body.body && (ts.isModuleBlock(body.body) || ts.isModuleDeclaration(body.body))) {
+  if (ast.isModuleDeclaration(body)) {
+    if (body.body && (ast.isModuleBlock(body.body) || ast.isModuleDeclaration(body.body))) {
       preProcessNamespaceBody(body.body, code, sourceFile);
     }
     return;
@@ -34,7 +35,7 @@ function preProcessNamespaceBody(body: ts.ModuleBlock | ts.ModuleDeclaration, co
     fixModifiers(code, stmt);
 
     // Recurse for nested namespaces
-    if (ts.isModuleDeclaration(stmt) && stmt.body && (ts.isModuleBlock(stmt.body) || ts.isModuleDeclaration(stmt.body))) {
+    if (ast.isModuleDeclaration(stmt) && stmt.body && (ast.isModuleBlock(stmt.body) || ast.isModuleDeclaration(stmt.body))) {
       preProcessNamespaceBody(stmt.body, code, sourceFile);
     }
   }
@@ -86,12 +87,12 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
    *   not break it
    */
   for (const node of sourceFile.statements) {
-    if (ts.isEmptyStatement(node)) {
+    if (ast.isEmptyStatement(node)) {
       code.remove(node.getStart(), node.getEnd());
       continue;
     }
 
-    if (ts.isImportDeclaration(node)) {
+    if (ast.isImportDeclaration(node)) {
       if(!node.importClause) {
         continue;
       }
@@ -100,28 +101,28 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
         declaredNames.add(node.importClause.name.text);
       } 
       if (node.importClause.namedBindings) {
-        if(ts.isNamespaceImport(node.importClause.namedBindings)) {
+        if(ast.isNamespaceImport(node.importClause.namedBindings)) {
           declaredNames.add(node.importClause.namedBindings.name.text);
         } else {
           node.importClause.namedBindings.elements
             .forEach((element) => declaredNames.add(element.name.text))
         }
       }
-    } else if (ts.isImportEqualsDeclaration(node)) {
+    } else if (ast.isImportEqualsDeclaration(node)) {
       const name = node.name.text;
       declaredNames.add(name);
       // `export import A = B.C` exports the alias, like `import A = B.C; export { A }`
-      if (matchesModifier(node, ts.ModifierFlags.Export)) {
+      if (matchesModifier(node, ast.ModifierFlags.Export)) {
         exportedNames.add(name);
         fixModifiers(code, node);
       }
     } else if (
-      ts.isEnumDeclaration(node) ||
-      ts.isFunctionDeclaration(node) ||
-      ts.isInterfaceDeclaration(node) ||
-      ts.isClassDeclaration(node) ||
-      ts.isTypeAliasDeclaration(node) ||
-      ts.isModuleDeclaration(node)
+      ast.isEnumDeclaration(node) ||
+      ast.isFunctionDeclaration(node) ||
+      ast.isInterfaceDeclaration(node) ||
+      ast.isClassDeclaration(node) ||
+      ast.isTypeAliasDeclaration(node) ||
+      ast.isModuleDeclaration(node)
     ) {
       // collect the declared name
       if (node.name) {
@@ -130,24 +131,25 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
 
         // collect the exported name, maybe as `default`.
         // `declare global` blocks are global augmentations, not actual exports.
-        if (node.flags & ts.NodeFlags.GlobalAugmentation) {
+        const isGlobalAugmentation = ast.isModuleDeclaration(node) && ast.isGlobalAugmentation(node);
+        if (isGlobalAugmentation) {
           // skip - global augmentations should never be exported
-        } else if (matchesModifier(node, ts.ModifierFlags.ExportDefault)) {
+        } else if (matchesModifier(node, ast.ModifierFlags.ExportDefault)) {
           defaultExport = name;
         } else if (
-          (treatAsGlobalModule && ts.isIdentifier(node.name))
-          || matchesModifier(node, ts.ModifierFlags.Export)
+          (treatAsGlobalModule && ast.isIdentifier(node.name))
+          || matchesModifier(node, ast.ModifierFlags.Export)
         ) {
           exportedNames.add(name);
         }
-        if (!(node.flags & ts.NodeFlags.GlobalAugmentation)) {
+        if (!isGlobalAugmentation) {
           pushNamedNode(name, [getStart(node), getEnd(node)]);
         }
       }
 
       // duplicate exports of namespaces
-      if (ts.isModuleDeclaration(node)) {
-        if (node.body && (ts.isModuleBlock(node.body) || ts.isModuleDeclaration(node.body))) {
+      if (ast.isModuleDeclaration(node)) {
+        if (node.body && (ast.isModuleBlock(node.body) || ast.isModuleDeclaration(node.body))) {
           preProcessNamespaceBody(node.body, code, sourceFile);
         }
 
@@ -155,12 +157,12 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
       }
 
       fixModifiers(code, node);
-    } else if (ts.isVariableStatement(node)) {
+    } else if (ast.isVariableStatement(node)) {
       const { declarations } = node.declarationList;
       // collect all the names, also check if they are exported
-      const isExport = matchesModifier(node, ts.ModifierFlags.Export);
+      const isExport = matchesModifier(node, ast.ModifierFlags.Export);
       for (const decl of node.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) {
+        if (ast.isIdentifier(decl.name)) {
           const name = decl.name.getText();
           declaredNames.add(name);
           if (treatAsGlobalModule || isExport) {
@@ -174,7 +176,7 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
       // collect the ranges for re-ordering
       if (declarations.length === 1) {
         const decl = declarations[0]!;
-        if (ts.isIdentifier(decl.name)) {
+        if (ast.isIdentifier(decl.name)) {
           pushNamedNode(decl.name.getText(), [getStart(node), getEnd(node)]);
         }
       } else {
@@ -183,7 +185,7 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
         const first = decls.shift()!;
         pushNamedNode(first.name.getText(), [getStart(node), first.getEnd()]);
         for (const decl of decls) {
-          if (ts.isIdentifier(decl.name)) {
+          if (ast.isIdentifier(decl.name)) {
             pushNamedNode(decl.name.getText(), [decl.getFullStart(), decl.getEnd()]);
           }
         }
@@ -191,16 +193,16 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
 
       // split the variable declaration into different statements
       const { flags } = node.declarationList;
-      const type = flags & ts.NodeFlags.Let ? "let" : flags & ts.NodeFlags.Const ? "const" : "var";
+      const type = flags & ast.NodeFlags.Let ? "let" : flags & ast.NodeFlags.Const ? "const" : "var";
       const prefix = `declare ${type} `;
 
       const list = node.declarationList
         .getChildren()
-        .find((c) => c.kind === ts.SyntaxKind.SyntaxList)!
+        .find((c) => c.kind === ast.SyntaxKind.SyntaxList)!
         .getChildren();
       let commaPos = 0;
       for (const node of list) {
-        if (node.kind === ts.SyntaxKind.CommaToken) {
+        if (node.kind === ast.SyntaxKind.CommaToken) {
           commaPos = node.getStart();
           code.remove(commaPos, node.getEnd());
         } else if (commaPos) {
@@ -243,8 +245,8 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
 
     // Handle export default with object/array literals
     // These need to be converted to named declarations so Rollup can track references within them
-    if (ts.isExportAssignment(node) && !node.isExportEquals) {
-      if (ts.isObjectLiteralExpression(node.expression) || ts.isArrayLiteralExpression(node.expression)) {
+    if (ast.isExportAssignment(node) && !node.isExportEquals) {
+      if (ast.isObjectLiteralExpression(node.expression) || ast.isArrayLiteralExpression(node.expression)) {
         if (!defaultExport) {
           defaultExport = uniqName("export_default");
         }
@@ -254,12 +256,12 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
       }
     }
 
-    if (!matchesModifier(node, ts.ModifierFlags.ExportDefault)) {
+    if (!matchesModifier(node, ast.ModifierFlags.ExportDefault)) {
       continue;
     }
 
     // only function and class can be default exported, and be missing a name
-    if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) {
+    if (ast.isFunctionDeclaration(node) || ast.isClassDeclaration(node)) {
       if (node.name) {
         continue;
       }
@@ -269,12 +271,12 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
 
       const children = node.getChildren();
       const idx = children.findIndex(
-        (node) => node.kind === ts.SyntaxKind.ClassKeyword || node.kind === ts.SyntaxKind.FunctionKeyword,
+        (node) => node.kind === ast.SyntaxKind.ClassKeyword || node.kind === ast.SyntaxKind.FunctionKeyword,
       );
       const token = children[idx]!;
       const nextToken = children[idx + 1]!;
       const isPunctuation =
-        nextToken.kind >= ts.SyntaxKind.FirstPunctuation && nextToken.kind <= ts.SyntaxKind.LastPunctuation;
+        nextToken.kind >= ast.SyntaxKind.FirstPunctuation && nextToken.kind <= ast.SyntaxKind.LastPunctuation;
 
       if (isPunctuation) {
         const addSpace = code.slice(token.getEnd(), nextToken.getStart()) != " ";
@@ -334,7 +336,7 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
 
     const { line } = sourceFile.getLineAndCharacterOfPosition(ref.pos);
     const start = lineStarts[line]!;
-    let end = sourceFile.getLineEndOfPosition(ref.pos);
+    let end = ast.getLineEndOfPosition(sourceFile, ref.pos);
     if (code.slice(end, end + 1) === "\n") {
       end += 1;
     }
@@ -349,7 +351,7 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
 
     const { line } = sourceFile.getLineAndCharacterOfPosition(ref.pos);
     const start = lineStarts[line]!;
-    let end = sourceFile.getLineEndOfPosition(ref.pos);
+    let end = ast.getLineEndOfPosition(sourceFile, ref.pos);
     if (code.slice(end, end + 1) === "\n") {
       end += 1;
     }
@@ -368,10 +370,10 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
   const sourceDir = path.dirname(sourceFile.fileName);
   for (const node of sourceFile.statements) {
     if (
-      ts.isModuleDeclaration(node) &&
+      ast.isModuleDeclaration(node) &&
       node.body &&
-      ts.isModuleBlock(node.body) &&
-      ts.isStringLiteral(node.name) &&
+      ast.isModuleBlock(node.body) &&
+      ast.isStringLiteral(node.name) &&
       /^\.\.?\//.test(node.name.text)
     ) {
       const resolvedPath = path.resolve(sourceDir, node.name.text);
@@ -384,15 +386,15 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
 
   // Check EOF token's leading trivia (comment on its own line after last statement)
   // and last statement's trailing trivia (comment on same line as last statement)
-  const eofTrivia = ts.getLeadingCommentRanges(fullText, sourceFile.endOfFileToken.getFullStart());
+  const eofTrivia = ast.getLeadingCommentRanges(fullText, sourceFile.endOfFileToken.getFullStart());
   const lastStatement = sourceFile.statements[sourceFile.statements.length - 1];
   const trailingTrivia = lastStatement
-    ? ts.getTrailingCommentRanges(fullText, lastStatement.getEnd())
+    ? ast.getTrailingCommentRanges(fullText, lastStatement.getEnd())
     : undefined;
 
   for (const comment of [...(eofTrivia ?? []), ...(trailingTrivia ?? [])]) {
     // Skip block comments — sourceMappingURL text inside /** */ must not be stripped
-    if (comment.kind !== ts.SyntaxKind.SingleLineCommentTrivia) continue;
+    if (comment.kind !== ast.SyntaxKind.SingleLineCommentTrivia) continue;
     const text = fullText.slice(comment.pos, comment.end);
     if (!/^\/\/[#@]\s*sourceMappingURL=/.test(text)) continue;
 
@@ -412,11 +414,11 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
 
   // @ts-expect-error temporary disabled
   function transformTypeOnlyImport(node: ts.Node) {
-    if (!ts.isImportDeclaration(node) || !node.importClause) {
+    if (!ast.isImportDeclaration(node) || !node.importClause) {
       return;
     }
 
-    if(node.importClause.isTypeOnly && node.importClause.name) {
+    if(ast.isTypeOnlyImportClause(node.importClause) && node.importClause.name) {
       const name = node.importClause.name.text;
       const hintName = createTypeOnlyName(name);
       // import type A from 'a';
@@ -428,9 +430,9 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
     }
 
     if (
-      node.importClause.isTypeOnly 
+      ast.isTypeOnlyImportClause(node.importClause) 
       && node.importClause.namedBindings 
-      && ts.isNamespaceImport(node.importClause.namedBindings)
+      && ast.isNamespaceImport(node.importClause.namedBindings)
     ) {
       const name = node.importClause.namedBindings.name.text;
       const hintName = createTypeOnlyName(name);
@@ -442,9 +444,9 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
       return;
     }
 
-    if (node.importClause.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
+    if (node.importClause.namedBindings && ast.isNamedImports(node.importClause.namedBindings)) {
       for (const element of node.importClause.namedBindings.elements) {
-        if(node.importClause.isTypeOnly || element.isTypeOnly) {
+        if(ast.isTypeOnlyImportClause(node.importClause) || element.isTypeOnly) {
           const name = element.name.text;
           const hintName = createTypeOnlyName(name);
           // import type { A } from 'a'
@@ -459,11 +461,11 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
 
   // @ts-expect-error temporary disabled
   function transformTypeOnlyExport(node: ts.Node) {
-    if(!ts.isExportDeclaration(node)) {
+    if(!ast.isExportDeclaration(node)) {
       return;
     }
 
-    if(node.exportClause && ts.isNamedExports(node.exportClause) && node.moduleSpecifier) {
+    if(node.exportClause && ast.isNamedExports(node.exportClause) && node.moduleSpecifier) {
       const values: string[] = [];
       const types: Array<{ localName: string; hintName: string; sourceName: string; targetName: string }> = [];
       const specifier = node.moduleSpecifier.getText();
@@ -500,7 +502,7 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
       return;
     }
 
-    if(node.exportClause && ts.isNamedExports(node.exportClause) && !node.moduleSpecifier) {
+    if(node.exportClause && ast.isNamedExports(node.exportClause) && !node.moduleSpecifier) {
       for (const element of node.exportClause.elements) {
         if(node.isTypeOnly || element.isTypeOnly) {
           const name = element.propertyName?.text || element.name.text;
@@ -515,7 +517,7 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
       return;
     }
 
-    if(node.exportClause && node.isTypeOnly && ts.isNamespaceExport(node.exportClause) && node.moduleSpecifier) {
+    if(node.exportClause && node.isTypeOnly && ast.isNamespaceExport(node.exportClause) && node.moduleSpecifier) {
       const specifier = node.moduleSpecifier.getText();
       const name = node.exportClause.name.text;
       const localName = uniqName(getSafeName((node.moduleSpecifier as ts.StringLiteral).text));
@@ -542,19 +544,19 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
   }
 
   function checkInlineImport(node: ts.Node) {
-    ts.forEachChild(node, checkInlineImport);
+    ast.forEachChild(node, checkInlineImport);
 
-    if (ts.isImportTypeNode(node)) {
-      if (!ts.isLiteralTypeNode(node.argument) || !ts.isStringLiteral(node.argument.literal)) {
+    if (ast.isImportTypeNode(node)) {
+      if (!ast.isLiteralTypeNode(node.argument) || !ast.isStringLiteral(node.argument.literal)) {
         throw new UnsupportedSyntaxError(node, "inline imports should have a literal argument");
       }
       const fileId = node.argument.literal.text;
       const children = node.getChildren();
 
-      const start = children.find((t) => t.kind === ts.SyntaxKind.ImportKeyword)!.getStart();
+      const start = children.find((t) => t.kind === ast.SyntaxKind.ImportKeyword)!.getStart();
       let end = node.getEnd();
 
-      const token = children.find((t) => t.kind === ts.SyntaxKind.DotToken || t.kind === ts.SyntaxKind.LessThanToken);
+      const token = children.find((t) => t.kind === ast.SyntaxKind.DotToken || t.kind === ast.SyntaxKind.LessThanToken);
       if (token) {
         end = token.getStart();
       }
@@ -613,11 +615,11 @@ function isGlobalModule(sourceFile: ts.SourceFile) {
   let isModule = false
 
   for (const node of sourceFile.statements) {
-    if(ts.isExportDeclaration(node) || ts.isExportAssignment(node)) {
+    if(ast.isExportDeclaration(node) || ast.isExportAssignment(node)) {
       return false
     }
 
-    if(isModule || ts.isImportDeclaration(node) || matchesModifier(node, ts.ModifierFlags.Export)) {
+    if(isModule || ast.isImportDeclaration(node) || matchesModifier(node, ast.ModifierFlags.Export)) {
       isModule = true
     }
   }
@@ -627,30 +629,30 @@ function isGlobalModule(sourceFile: ts.SourceFile) {
 
 function fixModifiers(code: MagicString, node: ts.Node) {
   // remove the `export` and `default` modifier, add a `declare` if its missing.
-  if (!ts.canHaveModifiers(node)) {
+  if (!ast.canHaveModifiers(node)) {
     return;
   }
 
-  const isTopLevel = node.parent.kind === ts.SyntaxKind.SourceFile;
+  const isTopLevel = node.parent.kind === ast.SyntaxKind.SourceFile;
 
   if (isTopLevel) {
     // For top-level statements, remove `export`/`default` and ensure `declare` exists
     let hasDeclare = false;
     const needsDeclare =
-      ts.isEnumDeclaration(node) ||
-      ts.isClassDeclaration(node) ||
-      ts.isFunctionDeclaration(node) ||
-      ts.isModuleDeclaration(node) ||
-      ts.isVariableStatement(node);
+      ast.isEnumDeclaration(node) ||
+      ast.isClassDeclaration(node) ||
+      ast.isFunctionDeclaration(node) ||
+      ast.isModuleDeclaration(node) ||
+      ast.isVariableStatement(node);
 
     for (const mod of node.modifiers ?? []) {
       switch (mod.kind) {
-        case ts.SyntaxKind.ExportKeyword: // fall through
-        case ts.SyntaxKind.DefaultKeyword:
+        case ast.SyntaxKind.ExportKeyword: // fall through
+        case ast.SyntaxKind.DefaultKeyword:
           // TODO: be careful about that `+ 1`
           code.remove(mod.getStart(), mod.getEnd() + 1);
           break;
-        case ts.SyntaxKind.DeclareKeyword:
+        case ast.SyntaxKind.DeclareKeyword:
           hasDeclare = true;
       }
     }
@@ -666,16 +668,16 @@ function duplicateExports(code: MagicString, module: ts.ModuleDeclaration) {
     return;
   }
   // Recurse through dotted namespace chain
-  if (ts.isModuleDeclaration(module.body)) {
+  if (ast.isModuleDeclaration(module.body)) {
     duplicateExports(code, module.body);
     return;
   }
-  if (!ts.isModuleBlock(module.body)) {
+  if (!ast.isModuleBlock(module.body)) {
     return;
   }
   for (const node of module.body.statements) {
-    if (ts.isExportDeclaration(node) && node.exportClause) {
-      if (ts.isNamespaceExport(node.exportClause)) {
+    if (ast.isExportDeclaration(node) && node.exportClause) {
+      if (ast.isNamespaceExport(node.exportClause)) {
         continue;
       }
       for (const decl of node.exportClause.elements) {

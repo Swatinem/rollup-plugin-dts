@@ -47,7 +47,7 @@ function clean(code: string = "") {
 }
 
 async function assertTestcase(dir: string, meta: Meta, bless: boolean) {
-  const { expectedError, expectedWarnings, options, rollupOptions } = meta;
+  const { expectedError, expectedErrorIncludes, expectedWarnings, options, rollupOptions } = meta;
 
   const input = withInput(dir, rollupOptions);
   const creator = createBundle(options, { ...rollupOptions, input });
@@ -59,12 +59,19 @@ async function assertTestcase(dir: string, meta: Meta, bless: boolean) {
     ({ output, warnings } = await creator);
   } catch (e) {
     error = e as any;
-    if (!expectedError) {
+    if (!expectedError && !expectedErrorIncludes) {
       throw e;
     }
   }
   if (expectedError) {
     assert.strictEqual(error.message, expectedError);
+    return;
+  }
+  if (expectedErrorIncludes) {
+    assert.ok(error, `expected an error including: ${expectedErrorIncludes.join(", ")}`);
+    for (const part of expectedErrorIncludes) {
+      assert.ok(error.message.includes(part), error.message);
+    }
     return;
   }
 

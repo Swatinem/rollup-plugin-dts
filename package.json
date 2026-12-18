@@ -57,9 +57,10 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@typescript/native": "npm:typescript@^7.1.2",
+    "@typescript/typescript6": "^6.0.2",
     "c8": "^12.0.0",
     "rollup": "4.71.1",
-    "typescript": "npm:@typescript/typescript6@^6.0.2"
+    "typescript": "^7.1.2"
   },
   "peerDependencies": {
     "@typescript/typescript6": "^6",
