@@ -26,7 +26,13 @@ const DEFAULT_OPTIONS: ts.CompilerOptions = {
   resolveJsonModule: true,
 };
 
-const configByPath = new Map<string, ts.ParsedCommandLine>();
+interface CachedConfig {
+  /** The directory of the config file, which groups entry points into programs. */
+  dirName: string;
+  config: ts.ParsedCommandLine;
+}
+
+const configByPath = new Map<string, CachedConfig>();
 
 const logCache = (...args: unknown[]) => (process.env.DTS_LOG_CACHE ? console.log("[cache]", ...args) : null);
 
@@ -35,7 +41,7 @@ const logCache = (...args: unknown[]) => (process.env.DTS_LOG_CACHE ? console.lo
  *
  * It starts from the first path and walks up the directory tree until it reaches the second path.
  */
-function cacheConfig([fromPath, toPath]: [from: string, to: string], config: ts.ParsedCommandLine) {
+function cacheConfig([fromPath, toPath]: [from: string, to: string], config: CachedConfig) {
   logCache(fromPath);
   configByPath.set(fromPath, config);
   while (
@@ -88,15 +94,18 @@ export function getCompilerOptions(
     const configContents = ts.parseJsonConfigFileContent(config, ts.sys, dirName);
     if (overrideConfigPath) {
       // if a custom config is provided, we always only use that one
-      cacheConfig([overrideConfigPath, overrideConfigPath], configContents);
+      cacheConfig([overrideConfigPath, overrideConfigPath], { dirName, config: configContents });
     } else {
       // cache the config for all directories between input and resolved config path
-      cacheConfig([inputDirName, dirName], configContents);
+      cacheConfig([inputDirName, dirName], { dirName, config: configContents });
     }
   } else {
     logCache("HIT", cacheKey);
   }
-  const { fileNames, options, errors } = configByPath.get(cacheKey)!;
+  const cached = configByPath.get(cacheKey)!;
+  // on a cache hit, `dirName` is still the input's directory
+  dirName = cached.dirName;
+  const { fileNames, options, errors } = cached.config;
 
   dtsFiles = fileNames.filter((name) => DTS_EXTENSIONS.test(name));
   if (errors.length) {
