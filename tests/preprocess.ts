@@ -1,7 +1,7 @@
 import * as assert from "assert";
 import fs from "fs/promises";
 import * as path from "path";
-import ts from "typescript";
+import { parse } from "../src/helpers.js";
 import { preProcess } from "../src/transform/preprocess.js";
 import { exists, forEachFixture, Harness } from "./utils.js";
 
@@ -17,7 +17,7 @@ async function assertTestcase(dir: string, bless: boolean) {
   const fileName = path.join(dir, "input.d.ts");
   const contents = await fs.readFile(fileName, "utf-8");
 
-  const sourceFile = ts.createSourceFile(fileName, contents, ts.ScriptTarget.Latest, true);
+  const sourceFile = parse(fileName, contents);
   const result = preProcess({ sourceFile, isEntry: true });
   const code = result.code.toString();
 

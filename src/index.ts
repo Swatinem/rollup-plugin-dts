@@ -1,10 +1,12 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { PluginImpl, Plugin } from "rollup";
-import ts from "typescript";
+import type * as ts from "typescript/ast";
 import { type Options, resolveDefaultOptions, type ResolvedOptions } from "./options.js";
-import { createProgram, createPrograms, formatHost, getCompilerOptions } from "./program.js";
+import { createProgram, createPrograms, getCompilerOptions } from "./program.js";
 import { transform } from "./transform/index.js";
 import { trimExtension, DTS_EXTENSIONS, JSON_EXTENSIONS, getDeclarationId } from "./helpers.js";
+import { backend, type DtsProgram } from "./typescript/index.js";
 
 export type { Options };
 
@@ -18,14 +20,22 @@ interface DtsPluginContext {
   /**
    * There exists one Program object per entry point, except when all entry points are ".d.ts" modules.
    */
-  programs: ts.Program[];
+  programs: DtsProgram[];
+  /**
+   * Programs of earlier builds, which concurrent builds of the same plugin instance may still use.
+   */
+  retiredPrograms: DtsProgram[];
+  /**
+   * The plugin contexts of the builds between their `buildStart` and `buildEnd` hooks, one per build.
+   */
+  startedBuilds: Set<object>;
   resolvedOptions: ResolvedOptions;
 }
 
 interface ResolvedModule {
   code: string;
   source?: ts.SourceFile;
-  program?: ts.Program;
+  program?: DtsProgram;
 }
 
 function getModule(
@@ -64,7 +74,7 @@ function getModule(
       source,
       program: existingProgram,
     };
-  } else if (ts.sys.fileExists(fileName)) {
+  } else if (backend.fileExists(fileName)) {
     // For .d.ts files from external libraries (node_modules), return just the code without creating a program.
     // The programs.find() above returns false for external library files (line 52-54), causing
     // existingProgram to be undefined even though the file exists in a program. Without this check,
@@ -92,8 +102,36 @@ function getModule(
   }
 }
 
+function readFile(fileName: string): string | undefined {
+  try {
+    return fs.readFileSync(fileName, "utf-8");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Programs are only needed for transforming modules, so they are released when the last running
+ * build of the plugin instance ends. Builds can run concurrently (e.g. `Promise.all` over several
+ * `rollup()` calls) and share `ctx.programs`, so releasing them any earlier would break the others.
+ */
+function releasePrograms(ctx: DtsPluginContext) {
+  for (const program of [...ctx.retiredPrograms, ...ctx.programs]) {
+    program.dispose();
+  }
+  ctx.retiredPrograms = [];
+  ctx.programs = [];
+  backend.releaseCaches();
+}
+
 const plugin: PluginImpl<Options> = (options = {}) => {
-  const ctx: DtsPluginContext = { entries: [], programs: [], resolvedOptions: resolveDefaultOptions(options) };
+  const ctx: DtsPluginContext = {
+    entries: [],
+    programs: [],
+    retiredPrograms: [],
+    startedBuilds: new Set(),
+    resolvedOptions: resolveDefaultOptions(options),
+  };
   const transformPlugin = transform(ctx.resolvedOptions.sourcemap);
 
   return {
@@ -105,10 +143,8 @@ const plugin: PluginImpl<Options> = (options = {}) => {
     generateBundle: transformPlugin.generateBundle,
 
     options(options) {
-      let { input = [] } = options;
-      if (!Array.isArray(input)) {
-        input = typeof input === "string" ? [input] : Object.values(input);
-      } else if (input.length > 1) {
+      const { input } = options;
+      if (Array.isArray(input) && input.length > 1) {
         // when dealing with multiple unnamed inputs, transform the inputs into
         // an explicit object, which strips the file extension
         options.input = {};
@@ -123,14 +159,28 @@ const plugin: PluginImpl<Options> = (options = {}) => {
         }
       }
 
+      return transformPlugin.options.call(this, options);
+    },
+
+    buildStart({ input }) {
+      // Counted here rather than in `options`: Rollup calls `buildEnd` for every build that reached
+      // `buildStart`, but not for a build whose `options` hook of another plugin failed.
+      ctx.startedBuilds.add(this);
+      ctx.retiredPrograms.push(...ctx.programs);
       ctx.programs = createPrograms(
         Object.values(input),
         ctx.resolvedOptions.compilerOptions,
         ctx.resolvedOptions.tsconfig,
         ctx.resolvedOptions.sourcemap,
       );
+    },
 
-      return transformPlugin.options.call(this, options);
+    buildEnd() {
+      // Rollup also calls `buildEnd` when a sequential `buildStart` hook of another plugin failed
+      // before this one ran. Such a build has nothing to release, and must not count as ended.
+      if (ctx.startedBuilds.delete(this) && ctx.startedBuilds.size === 0) {
+        releasePrograms(ctx);
+      }
     },
 
     transform(code, id) {
@@ -142,8 +192,7 @@ const plugin: PluginImpl<Options> = (options = {}) => {
         if (module.program) {
           const sourceDirectory = path.dirname(id);
           const sourceFilesInProgram = module.program
-            .getSourceFiles()
-            .map((sourceFile) => sourceFile.fileName)
+            .getSourceFileNames()
             .filter((fileName) => fileName.startsWith(sourceDirectory));
           sourceFilesInProgram.forEach(this.addWatchFile);
         }
@@ -160,7 +209,7 @@ const plugin: PluginImpl<Options> = (options = {}) => {
 
       const treatTsAsDts = () => {
         const declarationId = getDeclarationId(id);
-        const declarationCode = ts.sys.readFile(declarationId);
+        const declarationCode = readFile(declarationId);
         if (declarationCode === undefined) return null;
         this.addWatchFile(declarationId);
         const module = getModule(ctx, declarationId, declarationCode);
@@ -178,32 +227,14 @@ const plugin: PluginImpl<Options> = (options = {}) => {
 
         const declarationId = getDeclarationId(id);
 
-        // Capture both .d.ts and .d.ts.map from TypeScript emit
-        // Emit order: .d.ts.map first, .d.ts second (verified via experiments/ts-emit-test.ts)
-        let declarationText: string | undefined;
-        let declarationMapText: string | undefined;
-
-        const { emitSkipped, diagnostics } = module.program.emit(
-          module.source,
-          (emitFileName, text) => {
-            if (emitFileName.endsWith(".map")) {
-              declarationMapText = text;
-            } else {
-              declarationText = text;
-            }
-          },
-          undefined, // cancellationToken
-          true, // emitOnlyDtsFiles
-          undefined, // customTransformers
-          // @ts-ignore This is a private API for workers, should be safe to use as TypeScript Playground has used it for a long time.
-          true, // forceDtsEmit
-        );
-        if (emitSkipped) {
-          const errors = diagnostics.filter((diag) => diag.category === ts.DiagnosticCategory.Error);
-          if (errors.length) {
-            console.error(ts.formatDiagnostics(errors, formatHost));
-            this.error("Failed to compile. Check the logs above.");
-          }
+        const {
+          text: declarationText,
+          map: declarationMapText,
+          errors,
+        } = module.program.emitDeclaration(module.source);
+        if (errors) {
+          console.error(errors);
+          this.error("Failed to compile. Check the logs above.");
         }
 
         if (!declarationText) return null;
@@ -258,18 +289,12 @@ const plugin: PluginImpl<Options> = (options = {}) => {
       }
 
       // resolve this via typescript
-      const { resolvedModule } = ts.resolveModuleName(source, importer, {
-        // Default moduleResolution to node10 if not explicitly set. TS6 changed
-        // the default from node10 to bundler, and bundler resolution picks .js
-        // files over directories with .d.ts index files, breaking .d.ts bundling.
-        moduleResolution: ts.ModuleResolutionKind.Node10,
-        ...resolvedCompilerOptions,
-      }, ts.sys);
+      const resolvedModule = backend.resolveModuleName(source, importer, resolvedCompilerOptions);
       if (!resolvedModule) {
         return;
       }
 
-      if (resolvedModule.isExternalLibraryImport && resolvedModule.packageId && ctx.resolvedOptions.includeExternal.includes(resolvedModule.packageId.name)) {
+      if (resolvedModule.isExternalLibraryImport && resolvedModule.packageName && ctx.resolvedOptions.includeExternal.includes(resolvedModule.packageName)) {
         // include types from specified external modules
         return { id: path.resolve(resolvedModule.resolvedFileName) };
       }

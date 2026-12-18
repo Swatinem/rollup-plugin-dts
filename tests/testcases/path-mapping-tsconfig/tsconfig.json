@@ -1,0 +1,6 @@
+{
+  "compilerOptions": {
+    // relative to this file, without `baseUrl`, which TypeScript 7 removed
+    "paths": { "components/*": ["./foo/bar/*"] }
+  }
+}

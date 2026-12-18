@@ -33,5 +33,5 @@
     "outDir": ".build"
   },
   "include": ["src", "tests", "rollup.config.ts"],
-  "exclude": ["tests/testcases", "tests/preprocess", "tests/oom-reproduction", "tests/sourcemap-fixtures"]
+  "exclude": ["tests/testcases", "tests/preprocess", "tests/oom-reproduction", "tests/sourcemap-fixtures", "tests/plugin-reuse-fixtures"]
 }

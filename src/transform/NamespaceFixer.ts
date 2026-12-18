@@ -1,4 +1,5 @@
-import ts from "typescript";
+import type * as ts from "typescript/ast";
+import { ast } from "../typescript/index.js";
 import { UnsupportedSyntaxError } from "./errors.js";
 
 /**
@@ -67,7 +68,7 @@ export class NamespaceFixer {
       // However, rollup will then insert bogus semicolons,
       // these `EmptyStatement`s, which are a syntax error and we want to
       // remove them. Well, we do that here…
-      if (ts.isEmptyStatement(node)) {
+      if (ast.isEmptyStatement(node)) {
         namespaces.unshift({
           name: "",
           exports: [],
@@ -82,9 +83,9 @@ export class NamespaceFixer {
       // `.d.cts` -> `.cjs`
       // `.d.mts` -> `.mjs`
       if (
-        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        (ast.isImportDeclaration(node) || ast.isExportDeclaration(node)) &&
         node.moduleSpecifier &&
-        ts.isStringLiteral(node.moduleSpecifier)
+        ast.isStringLiteral(node.moduleSpecifier)
       ) {
         const { text } = node.moduleSpecifier;
         if (text.startsWith(".") && (text.endsWith(".d.ts") || text.endsWith(".d.cts") || text.endsWith(".d.mts"))) {
@@ -107,18 +108,18 @@ export class NamespaceFixer {
 
       // Remove redundant `{ Foo as Foo }` exports from a namespace which we
       // added in pre-processing to fix up broken renaming
-      if (ts.isModuleDeclaration(node) && node.body) {
+      if (ast.isModuleDeclaration(node) && node.body) {
         let body: ts.Node = node.body;
         // Traverse dotted namespace chain (e.g. `namespace A.B.C {}`)
-        while (ts.isModuleDeclaration(body) && body.body) {
+        while (ast.isModuleDeclaration(body) && body.body) {
           body = body.body;
         }
-        if (!ts.isModuleBlock(body)) {
+        if (!ast.isModuleBlock(body)) {
           continue;
         }
         for (const stmt of body.statements) {
-          if (ts.isExportDeclaration(stmt) && stmt.exportClause) {
-            if (ts.isNamespaceExport(stmt.exportClause)) {
+          if (ast.isExportDeclaration(stmt) && stmt.exportClause) {
+            if (ast.isNamespaceExport(stmt.exportClause)) {
               continue;
             }
             for (const decl of stmt.exportClause.elements) {
@@ -137,23 +138,23 @@ export class NamespaceFixer {
         }
       }
 
-      if (ts.isClassDeclaration(node)) {
+      if (ast.isClassDeclaration(node)) {
         addItem(node.name!.getText(), { type: true, value: true, generics: node.typeParameters });
-      } else if (ts.isFunctionDeclaration(node)) {
+      } else if (ast.isFunctionDeclaration(node)) {
         // a function has generics, but these don’t need to be specified explicitly,
         // since functions are treated as values.
         addItem(node.name!.getText(), { value: true });
-      } else if (ts.isInterfaceDeclaration(node)) {
+      } else if (ast.isInterfaceDeclaration(node)) {
         addItem(node.name.getText(), { type: true, generics: node.typeParameters });
-      } else if (ts.isTypeAliasDeclaration(node)) {
+      } else if (ast.isTypeAliasDeclaration(node)) {
         addItem(node.name.getText(), { type: true, generics: node.typeParameters });
-      } else if (ts.isModuleDeclaration(node) && ts.isIdentifier(node.name)) {
+      } else if (ast.isModuleDeclaration(node) && ast.isIdentifier(node.name)) {
         addItem(node.name.getText(), { namespace: true });
-      } else if (ts.isEnumDeclaration(node)) {
+      } else if (ast.isEnumDeclaration(node)) {
         // an enum is a type, a value, and a namespace of its members
         addItem(node.name.getText(), { namespace: true });
       }
-      if (!ts.isVariableStatement(node)) {
+      if (!ast.isVariableStatement(node)) {
         continue;
       }
       const { declarations } = node.declarationList;
@@ -162,40 +163,41 @@ export class NamespaceFixer {
       }
       const decl = declarations[0]!;
       const name = decl.name.getText();
-      if (!decl.initializer || !ts.isCallExpression(decl.initializer)) {
+      if (!decl.initializer || !ast.isCallExpression(decl.initializer)) {
         addItem(name, { value: true });
         continue;
       }
       const obj = decl.initializer.arguments[0]!;
       if (
         !decl.initializer.expression.getFullText().includes("/*#__PURE__*/Object.freeze") ||
-        !ts.isObjectLiteralExpression(obj)
+        !ast.isObjectLiteralExpression(obj)
       ) {
         continue;
       }
       const exports: Array<Export> = [];
       for (const prop of obj.properties) {
         // Rollup uses getters for namespace members involved in a cycle.
-        const getterReturn = ts.isGetAccessorDeclaration(prop) && prop.body?.statements.length === 1
+        const getterReturn = ast.isGetAccessorDeclaration(prop) && prop.body?.statements.length === 1
           ? prop.body.statements[0]
           : undefined;
-        let initializer = ts.isPropertyAssignment(prop) ? prop.initializer : undefined;
-        if (getterReturn && ts.isReturnStatement(getterReturn)) {
+        let initializer = ast.isPropertyAssignment(prop) ? prop.initializer : undefined;
+        if (getterReturn && ast.isReturnStatement(getterReturn)) {
           initializer = getterReturn.expression;
         }
+        const propName = ast.isPropertyAssignment(prop) || ast.isGetAccessorDeclaration(prop) ? prop.name : undefined;
         if (
-          !prop.name ||
-          !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ||
+          !propName ||
+          !(ast.isIdentifier(propName) || ast.isStringLiteral(propName)) ||
           !initializer ||
-          (prop.name.text !== "__proto__" && !ts.isIdentifier(initializer))
+          (propName.text !== "__proto__" && !ast.isIdentifier(initializer))
         ) {
           throw new UnsupportedSyntaxError(prop, "Expected a property assignment");
         }
-        if (prop.name.text === "__proto__") {
+        if (propName.text === "__proto__") {
           continue;
         }
         exports.push({
-          exportedName: prop.name.text,
+          exportedName: propName.text,
           localName: initializer.getText(),
         });
       }

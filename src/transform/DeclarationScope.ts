@@ -1,5 +1,6 @@
 import type * as ESTree from "estree";
-import ts from "typescript";
+import type * as ts from "typescript/ast";
+import { ast } from "../typescript/index.js";
 import {
   convertExpression,
   createDeclaration,
@@ -13,21 +14,21 @@ import {
 import { UnsupportedSyntaxError } from "./errors.js";
 
 const IGNORE_TYPENODES = new Set([
-  ts.SyntaxKind.LiteralType,
-  ts.SyntaxKind.VoidKeyword,
-  ts.SyntaxKind.UnknownKeyword,
-  ts.SyntaxKind.AnyKeyword,
-  ts.SyntaxKind.BooleanKeyword,
-  ts.SyntaxKind.NumberKeyword,
-  ts.SyntaxKind.StringKeyword,
-  ts.SyntaxKind.ObjectKeyword,
-  ts.SyntaxKind.NullKeyword,
-  ts.SyntaxKind.UndefinedKeyword,
-  ts.SyntaxKind.SymbolKeyword,
-  ts.SyntaxKind.NeverKeyword,
-  ts.SyntaxKind.ThisKeyword,
-  ts.SyntaxKind.ThisType,
-  ts.SyntaxKind.BigIntKeyword,
+  ast.SyntaxKind.LiteralType,
+  ast.SyntaxKind.VoidKeyword,
+  ast.SyntaxKind.UnknownKeyword,
+  ast.SyntaxKind.AnyKeyword,
+  ast.SyntaxKind.BooleanKeyword,
+  ast.SyntaxKind.NumberKeyword,
+  ast.SyntaxKind.StringKeyword,
+  ast.SyntaxKind.ObjectKeyword,
+  ast.SyntaxKind.NullKeyword,
+  ast.SyntaxKind.UndefinedKeyword,
+  ast.SyntaxKind.SymbolKeyword,
+  ast.SyntaxKind.NeverKeyword,
+  ast.SyntaxKind.ThisKeyword,
+  ast.SyntaxKind.ThisType,
+  ast.SyntaxKind.BigIntKeyword,
 ]);
 
 interface DeclarationScopeOptions {
@@ -148,7 +149,7 @@ export class DeclarationScope {
   }
 
   convertEntityName(node: ts.EntityName): ESTree.Expression {
-    if (ts.isIdentifier(node)) {
+    if (ast.isIdentifier(node)) {
       return createIdentifier(node);
     }
     return withStartEnd(
@@ -165,15 +166,15 @@ export class DeclarationScope {
 
   convertPropertyAccess(node: ts.PropertyAccessExpression): ESTree.Expression {
     // hm, we only care about property access expressions here…
-    if (!ts.isIdentifier(node.expression) && !ts.isPropertyAccessExpression(node.expression)) {
+    if (!ast.isIdentifier(node.expression) && !ast.isPropertyAccessExpression(node.expression)) {
       throw new UnsupportedSyntaxError(node.expression);
     }
 
-    if (ts.isPrivateIdentifier(node.name)) {
+    if (ast.isPrivateIdentifier(node.name)) {
       throw new UnsupportedSyntaxError(node.name);
     }
 
-    const object = ts.isIdentifier(node.expression)
+    const object = ast.isIdentifier(node.expression)
       ? createIdentifier(node.expression)
       : this.convertPropertyAccess(node.expression);
 
@@ -189,24 +190,26 @@ export class DeclarationScope {
     );
   }
 
-  convertComputedPropertyName(node: { name?: ts.PropertyName }) {
-    if (!node.name || !ts.isComputedPropertyName(node.name)) {
+  convertComputedPropertyName(node: ts.Node) {
+    // not every node with a computed property name has a `name`, e.g. index and call signatures
+    const { name } = node as { name?: ts.Node };
+    if (!name || !ast.isComputedPropertyName(name)) {
       return;
     }
-    const { expression } = node.name;
-    if (ts.isLiteralExpression(expression) || ts.isPrefixUnaryExpression(expression)) {
+    const { expression } = name;
+    if (ast.isLiteralExpression(expression) || ast.isPrefixUnaryExpression(expression)) {
       return;
     }
-    if (ts.isIdentifier(expression)) {
+    if (ast.isIdentifier(expression)) {
       return this.pushReference(createIdentifier(expression));
     }
-    if (ts.isPropertyAccessExpression(expression)) {
+    if (ast.isPropertyAccessExpression(expression)) {
       return this.pushReference(this.convertPropertyAccess(expression));
     }
     throw new UnsupportedSyntaxError(expression);
   }
 
-  convertParametersAndType(node: ts.SignatureDeclarationBase) {
+  convertParametersAndType(node: ts.SignatureDeclaration) {
     this.convertComputedPropertyName(node);
     const typeVariables = this.convertTypeParameters(node.typeParameters);
     for (const param of node.parameters) {
@@ -219,13 +222,18 @@ export class DeclarationScope {
   convertHeritageClauses(node: ts.InterfaceDeclaration | ts.ClassDeclaration) {
     for (const heritage of node.heritageClauses || []) {
       for (const type of heritage.types) {
+        // TypeScript 7 parses interface `extends` and class `implements` clauses as type references
+        if (ast.isTypeReferenceNode(type)) {
+          this.convertTypeNode(type);
+          continue;
+        }
         this.pushReference(convertExpression(type.expression));
         this.convertTypeArguments(type);
       }
     }
   }
 
-  convertTypeArguments(node: ts.NodeWithTypeArguments) {
+  convertTypeArguments(node: { typeArguments?: ts.NodeArray<ts.TypeNode> | undefined }) {
     if (!node.typeArguments) {
       return;
     }
@@ -236,8 +244,8 @@ export class DeclarationScope {
 
   convertMembers(members: ts.NodeArray<ts.TypeElement | ts.ClassElement>): void {
     for (const node of members) {
-      if (ts.isPropertyDeclaration(node) || ts.isPropertySignature(node) || ts.isIndexSignatureDeclaration(node)) {
-        if (ts.isPropertyDeclaration(node) && node.initializer && ts.isPropertyAccessExpression(node.initializer)) {
+      if (ast.isPropertyDeclaration(node) || ast.isPropertySignatureDeclaration(node) || ast.isIndexSignatureDeclaration(node)) {
+        if (ast.isPropertyDeclaration(node) && node.initializer && ast.isPropertyAccessExpression(node.initializer)) {
           this.pushReference(this.convertPropertyAccess(node.initializer));
         }
         this.convertComputedPropertyName(node);
@@ -245,13 +253,13 @@ export class DeclarationScope {
         continue;
       }
       if (
-        ts.isMethodDeclaration(node) ||
-        ts.isMethodSignature(node) ||
-        ts.isConstructorDeclaration(node) ||
-        ts.isConstructSignatureDeclaration(node) ||
-        ts.isCallSignatureDeclaration(node) ||
-        ts.isGetAccessorDeclaration(node) ||
-        ts.isSetAccessorDeclaration(node)
+        ast.isMethodDeclaration(node) ||
+        ast.isMethodSignatureDeclaration(node) ||
+        ast.isConstructorDeclaration(node) ||
+        ast.isConstructSignatureDeclaration(node) ||
+        ast.isCallSignatureDeclaration(node) ||
+        ast.isGetAccessorDeclaration(node) ||
+        ast.isSetAccessorDeclaration(node)
       ) {
         this.convertParametersAndType(node);
       } else {
@@ -266,7 +274,7 @@ export class DeclarationScope {
     }
     for (const node of params) {
       this.convertTypeNode(node.constraint);
-      this.convertTypeNode(node.default);
+      this.convertTypeNode(ast.getTypeParameterDefault(node));
       this.pushScope();
       this.pushTypeVariable(node.name);
     }
@@ -280,42 +288,42 @@ export class DeclarationScope {
     if (IGNORE_TYPENODES.has(node.kind)) {
       return;
     }
-    if (ts.isTypeReferenceNode(node)) {
+    if (ast.isTypeReferenceNode(node)) {
       this.pushReference(this.convertEntityName(node.typeName));
       this.convertTypeArguments(node);
       return;
     }
-    if (ts.isTypeLiteralNode(node)) {
+    if (ast.isTypeLiteralNode(node)) {
       this.convertMembers(node.members);
       return;
     }
 
-    if (ts.isArrayTypeNode(node)) {
+    if (ast.isArrayTypeNode(node)) {
       this.convertTypeNode(node.elementType);
       return;
     }
-    if (ts.isTupleTypeNode(node)) {
+    if (ast.isTupleTypeNode(node)) {
       for (const type of node.elements) {
         this.convertTypeNode(type);
       }
       return;
     }
     if (
-      ts.isNamedTupleMember(node) ||
-      ts.isParenthesizedTypeNode(node) ||
-      ts.isTypeOperatorNode(node) ||
-      ts.isTypePredicateNode(node)
+      ast.isNamedTupleMember(node) ||
+      ast.isParenthesizedTypeNode(node) ||
+      ast.isTypeOperatorNode(node) ||
+      ast.isTypePredicateNode(node)
     ) {
       this.convertTypeNode(node.type);
       return;
     }
-    if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) {
+    if (ast.isUnionTypeNode(node) || ast.isIntersectionTypeNode(node)) {
       for (const type of node.types) {
         this.convertTypeNode(type);
       }
       return;
     }
-    if (ts.isMappedTypeNode(node)) {
+    if (ast.isMappedTypeNode(node)) {
       const { typeParameter, type, nameType } = node;
       this.convertTypeNode(typeParameter.constraint);
       this.pushScope();
@@ -327,7 +335,7 @@ export class DeclarationScope {
       this.popScope();
       return;
     }
-    if (ts.isConditionalTypeNode(node)) {
+    if (ast.isConditionalTypeNode(node)) {
       this.convertTypeNode(node.checkType);
       this.pushScope();
       this.convertTypeNode(node.extendsType);
@@ -336,38 +344,38 @@ export class DeclarationScope {
       this.popScope();
       return;
     }
-    if (ts.isIndexedAccessTypeNode(node)) {
+    if (ast.isIndexedAccessTypeNode(node)) {
       this.convertTypeNode(node.objectType);
       this.convertTypeNode(node.indexType);
       return;
     }
-    if (ts.isFunctionOrConstructorTypeNode(node)) {
+    if (ast.isFunctionOrConstructorTypeNode(node)) {
       this.convertParametersAndType(node);
       return;
     }
-    if (ts.isTypeQueryNode(node)) {
+    if (ast.isTypeQueryNode(node)) {
       const reference = this.convertEntityName(node.exprName);
       this.pushReference(reference);
       this.convertTypeArguments(node);
 
       return;
     }
-    if (ts.isRestTypeNode(node)) {
+    if (ast.isRestTypeNode(node)) {
       this.convertTypeNode(node.type);
       return;
     }
-    if (ts.isOptionalTypeNode(node)) {
+    if (ast.isOptionalTypeNode(node)) {
       this.convertTypeNode(node.type);
       return;
     }
-    if (ts.isTemplateLiteralTypeNode(node)) {
+    if (ast.isTemplateLiteralTypeNode(node)) {
       for (const span of node.templateSpans) {
         this.convertTypeNode(span.type);
       }
       return;
     }
 
-    if (ts.isInferTypeNode(node)) {
+    if (ast.isInferTypeNode(node)) {
       const { typeParameter } = node;
       this.convertTypeNode(typeParameter.constraint);
       this.pushTypeVariable(typeParameter.name);
@@ -380,11 +388,11 @@ export class DeclarationScope {
   convertNamespace(node: ts.ModuleDeclaration, relaxedModuleBlock = false) {
     this.pushScope();
 
-    if (relaxedModuleBlock && node.body && ts.isModuleDeclaration(node.body)) {
+    if (relaxedModuleBlock && node.body && ast.isModuleDeclaration(node.body)) {
       this.convertNamespace(node.body, true);
       return;
     }
-    if (!node.body || !ts.isModuleBlock(node.body)) {
+    if (!node.body || !ast.isModuleBlock(node.body)) {
       throw new UnsupportedSyntaxError(node, `namespace must have a "ModuleBlock" body.`);
     }
 
@@ -393,23 +401,23 @@ export class DeclarationScope {
     // first, hoist all the declarations for correct shadowing
     for (const stmt of statements) {
       if (
-        ts.isEnumDeclaration(stmt) ||
-        ts.isFunctionDeclaration(stmt) ||
-        ts.isClassDeclaration(stmt) ||
-        ts.isInterfaceDeclaration(stmt) ||
-        ts.isTypeAliasDeclaration(stmt) ||
-        ts.isModuleDeclaration(stmt)
+        ast.isEnumDeclaration(stmt) ||
+        ast.isFunctionDeclaration(stmt) ||
+        ast.isClassDeclaration(stmt) ||
+        ast.isInterfaceDeclaration(stmt) ||
+        ast.isTypeAliasDeclaration(stmt) ||
+        ast.isModuleDeclaration(stmt)
       ) {
-        if (stmt.name && ts.isIdentifier(stmt.name)) {
+        if (stmt.name && ast.isIdentifier(stmt.name)) {
           this.pushTypeVariable(stmt.name);
         } else {
           throw new UnsupportedSyntaxError(stmt, "non-Identifier name not supported");
         }
         continue;
       }
-      if (ts.isVariableStatement(stmt)) {
+      if (ast.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
-          if (ts.isIdentifier(decl.name)) {
+          if (ast.isIdentifier(decl.name)) {
             this.pushTypeVariable(decl.name);
           } else {
             throw new UnsupportedSyntaxError(decl, "non-Identifier name not supported");
@@ -417,13 +425,13 @@ export class DeclarationScope {
         }
         continue;
       }
-      if (ts.isImportDeclaration(stmt)) {
+      if (ast.isImportDeclaration(stmt)) {
         if (stmt.importClause) {
           if (stmt.importClause.name) {
             this.pushTypeVariable(stmt.importClause.name);
           }
           if (stmt.importClause.namedBindings) {
-            if (ts.isNamespaceImport(stmt.importClause.namedBindings)) {
+            if (ast.isNamespaceImport(stmt.importClause.namedBindings)) {
               this.pushTypeVariable(stmt.importClause.namedBindings.name);
             } else {
               for (const el of stmt.importClause.namedBindings.elements) {
@@ -434,11 +442,11 @@ export class DeclarationScope {
         }
         continue;
       }
-      if (ts.isImportEqualsDeclaration(stmt)) {
+      if (ast.isImportEqualsDeclaration(stmt)) {
         this.pushTypeVariable(stmt.name);
         continue;
       }
-      if (ts.isExportDeclaration(stmt)) {
+      if (ast.isExportDeclaration(stmt)) {
         // noop
       } else {
         throw new UnsupportedSyntaxError(stmt, "namespace child (hoisting) not supported yet");
@@ -447,7 +455,7 @@ export class DeclarationScope {
 
     // and then walk all the children like normal…
     for (const stmt of statements) {
-      if (ts.isVariableStatement(stmt)) {
+      if (ast.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
           if (decl.type) {
             this.convertTypeNode(decl.type);
@@ -455,46 +463,46 @@ export class DeclarationScope {
         }
         continue;
       }
-      if (ts.isFunctionDeclaration(stmt)) {
+      if (ast.isFunctionDeclaration(stmt)) {
         this.convertParametersAndType(stmt);
         continue;
       }
-      if (ts.isInterfaceDeclaration(stmt) || ts.isClassDeclaration(stmt)) {
+      if (ast.isInterfaceDeclaration(stmt) || ast.isClassDeclaration(stmt)) {
         const typeVariables = this.convertTypeParameters(stmt.typeParameters);
         this.convertHeritageClauses(stmt);
         this.convertMembers(stmt.members);
         this.popScope(typeVariables);
         continue;
       }
-      if (ts.isTypeAliasDeclaration(stmt)) {
+      if (ast.isTypeAliasDeclaration(stmt)) {
         const typeVariables = this.convertTypeParameters(stmt.typeParameters);
         this.convertTypeNode(stmt.type);
         this.popScope(typeVariables);
         continue;
       }
-      if (ts.isModuleDeclaration(stmt)) {
+      if (ast.isModuleDeclaration(stmt)) {
         this.convertNamespace(stmt, relaxedModuleBlock);
         continue;
       }
-      if (ts.isEnumDeclaration(stmt)) {
+      if (ast.isEnumDeclaration(stmt)) {
         // noop
         continue;
       }
       // handle imports in the walking pass
-      if (ts.isImportDeclaration(stmt)) {
+      if (ast.isImportDeclaration(stmt)) {
         // noop, already handled by hoisting
         continue;
       }
-      if (ts.isImportEqualsDeclaration(stmt)) {
-        if (ts.isEntityName(stmt.moduleReference)) {
+      if (ast.isImportEqualsDeclaration(stmt)) {
+        if (ast.isEntityName(stmt.moduleReference)) {
           this.pushReference(this.convertEntityName(stmt.moduleReference));
         }
         // we ignore `import foo = require(...)` as that is a module import
         continue;
       }
-      if (ts.isExportDeclaration(stmt)) {
+      if (ast.isExportDeclaration(stmt)) {
         if (stmt.exportClause) {
-          if (ts.isNamespaceExport(stmt.exportClause)) {
+          if (ast.isNamespaceExport(stmt.exportClause)) {
             throw new UnsupportedSyntaxError(stmt.exportClause);
           }
           for (const decl of stmt.exportClause.elements) {

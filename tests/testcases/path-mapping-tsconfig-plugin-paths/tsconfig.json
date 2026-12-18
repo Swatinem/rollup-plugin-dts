@@ -1,0 +1,6 @@
+{
+  "compilerOptions": {
+    // the `paths` of the plugin options replace these, but still resolve relative to this file
+    "paths": { "unused/*": ["./unused/*"] }
+  }
+}

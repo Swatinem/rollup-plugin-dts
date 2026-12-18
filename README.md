@@ -52,7 +52,7 @@ plugins: [dts({
   // Path to tsconfig.json (default: finds nearest tsconfig.json)
   tsconfig: "./tsconfig.json",
 
-  // TypeScript compiler options (e.g., for path mapping)
+  // TypeScript compiler options (e.g., for path mapping), as in tsconfig.json
   compilerOptions: { baseUrl: ".", paths: { "~/*": ["src/*"] } },
 
   // Don't auto-externalize node_modules (default: false)
@@ -65,24 +65,54 @@ plugins: [dts({
 
 ## TypeScript 7 support
 
-TypeScript 7.0 (the native compiler) does not ship a compiler API, which this
-plugin relies on. When your project uses `typescript@7`, additionally install
-the official compatibility package that provides the TypeScript 6 API:
+TypeScript 7.1+ is supported through its native compiler API, which requires
+Node.js 20.19+ or 22.12+. The compiler runs in a separate process that starts
+on first use. The output is the same as with earlier TypeScript versions,
+except for details of TypeScript 7's own declaration emit, such as single
+instead of double quotes in literal types. Note the following differences:
+
+- With TypeScript 7, enum-valued `compilerOptions` must be given in the
+  `tsconfig.json` form, e.g. `{ module: "nodenext" }`, since the `typescript@7`
+  package exports no enums. This form works with every supported TypeScript
+  version, as long as the installed version knows the value:
+  `module: "nodenext"`, for example, needs TypeScript 4.7+. The exception is
+  `lib`: names such as `["es2020"]` only work with TypeScript 7, while file
+  names such as `["lib.es2020.d.ts"]` work with every version.
+- TypeScript 7 does not generate declarations for JSON modules
+  (`import data from "./data.json"`), so the plugin generates them the way
+  TypeScript 6 does. Nested objects are typed as objects rather than as
+  namespaces, which makes no difference to how they are used.
+- When no `moduleResolution` is configured, the plugin resolves imports with
+  `node10` on earlier TypeScript versions. TypeScript 7 removed `node10`, so
+  package imports are resolved through the package's `exports` field instead.
+  With `respectExternal` or `includeExternal`, a package may then be bundled
+  from a different `.d.ts` file, e.g. its `exports` `types` condition instead
+  of its `types` field, and deep imports of paths that its `exports` does not
+  list are not resolved. Without these options, such deep imports stay
+  external as before, but Rollup warns that it cannot resolve them.
+
+TypeScript 7.0 only ships an unstable preview of its compiler API, which the
+plugin does not use. When your project uses `typescript@7.0`, additionally
+install the official compatibility package that provides the TypeScript 6 API:
 
     $ npm install --save-dev @typescript/typescript6
 
 The plugin uses the API from your `typescript` package when it provides one
-(TypeScript 4.5 – 6.x), and automatically falls back to
+(TypeScript 4.5 – 6.x and 7.1+), and automatically falls back to
 `@typescript/typescript6` otherwise. Declaration files are parsed and emitted
 with the TypeScript 6 language behavior in that case, which is identical for
-declaration output. Once TypeScript 7.1+ ships its new compiler API, a future
-release will support it directly.
+declaration output.
 
-Note that this plugin's public types reference the `typescript` package (e.g.,
-`ts.CompilerOptions`), which `typescript@7` does not currently provide. If you
-type-check a file that imports `rollup-plugin-dts` (such as `rollup.config.ts`)
-with TypeScript 7, enable [`skipLibCheck`](https://www.typescriptlang.org/tsconfig/#skipLibCheck)
-to avoid a spurious error inside the plugin's declaration file.
+With TypeScript 7.1+, its own API is used even if `@typescript/typescript6` is
+installed too. Only on Node.js versions that cannot load that API (it needs
+20.19+ or 22.12+) does the plugin fall back to `@typescript/typescript6`, if it
+is installed.
+
+The `compilerOptions` option is typed as `ts.CompilerOptions` from your
+`typescript` package, with enum-valued options also accepted as strings.
+TypeScript 7 does not export its API types from the `typescript` package, so
+with TypeScript 7 any object is accepted instead, and a file that imports the
+plugin, such as `rollup.config.ts`, type-checks without `skipLibCheck`.
 
 ## Maintenance Mode
 

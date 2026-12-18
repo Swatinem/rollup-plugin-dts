@@ -1,5 +1,6 @@
 import type * as ESTree from "estree";
-import ts from "typescript";
+import type * as ts from "typescript/ast";
+import { ast } from "../typescript/index.js";
 import { UnsupportedSyntaxError } from "./errors.js";
 
 let IDs = 1;
@@ -37,7 +38,7 @@ export function createReference(id: ESTree.Expression): { ident: ESTree.Identifi
   };
 }
 
-export function createIdentifier(node: ts.Identifier | ts.StringLiteral): ESTree.Identifier {
+export function createIdentifier(node: ts.Identifier | ts.PrivateIdentifier | ts.StringLiteral): ESTree.Identifier {
   return withStartEnd(
     {
       type: "Identifier",
@@ -105,7 +106,7 @@ export function createDeclaration(id: ts.Identifier, range: Range): ESTree.Funct
       id: withStartEnd(
         {
           type: "Identifier",
-          name: ts.idText(id),
+          name: id.text,
         },
         id,
       ),
@@ -117,11 +118,11 @@ export function createDeclaration(id: ts.Identifier, range: Range): ESTree.Funct
 }
 
 export function convertExpression(node: ts.Expression): ESTree.Expression {
-  if (ts.isLiteralExpression(node)) {
+  if (ast.isLiteralExpression(node)) {
     return { type: "Literal", value: node.text };
   }
-  if (ts.isPropertyAccessExpression(node)) {
-    if (ts.isPrivateIdentifier(node.name)) {
+  if (ast.isPropertyAccessExpression(node)) {
+    if (ast.isPrivateIdentifier(node.name)) {
       throw new UnsupportedSyntaxError(node.name);
     }
     return withStartEnd(
@@ -138,25 +139,25 @@ export function convertExpression(node: ts.Expression): ESTree.Expression {
       },
     );
   }
-  if (ts.isObjectLiteralExpression(node)) {
+  if (ast.isObjectLiteralExpression(node)) {
     return withStartEnd(
       {
         type: "ObjectExpression",
         properties: node.properties.map((prop) => {
-          if (ts.isPropertyAssignment(prop)) {
+          if (ast.isPropertyAssignment(prop)) {
             return withStartEnd(
               {
                 type: "Property",
-                key: ts.isIdentifier(prop.name) ? createIdentifier(prop.name) : convertExpression(prop.name as ts.Expression),
+                key: ast.isIdentifier(prop.name) ? createIdentifier(prop.name) : convertExpression(prop.name as ts.Expression),
                 value: convertExpression(prop.initializer),
                 kind: "init",
                 method: false,
                 shorthand: false,
-                computed: ts.isComputedPropertyName(prop.name),
+                computed: ast.isComputedPropertyName(prop.name),
               } as ESTree.Property,
               prop,
             );
-          } else if (ts.isShorthandPropertyAssignment(prop)) {
+          } else if (ast.isShorthandPropertyAssignment(prop) && ast.isIdentifier(prop.name)) {
             return withStartEnd(
               {
                 type: "Property",
@@ -177,12 +178,12 @@ export function convertExpression(node: ts.Expression): ESTree.Expression {
       node,
     );
   }
-  if (ts.isArrayLiteralExpression(node)) {
+  if (ast.isArrayLiteralExpression(node)) {
     return withStartEnd(
       {
         type: "ArrayExpression",
         elements: node.elements.map((elem) => {
-          if (ts.isExpression(elem)) {
+          if (ast.isExpression(elem)) {
             return convertExpression(elem);
           } else {
             throw new UnsupportedSyntaxError(elem, "Unsupported element type in array literal");
@@ -192,9 +193,9 @@ export function convertExpression(node: ts.Expression): ESTree.Expression {
       node,
     );
   }
-  if (ts.isIdentifier(node)) {
+  if (ast.isIdentifier(node)) {
     return createIdentifier(node);
-  } else if (node.kind == ts.SyntaxKind.NullKeyword) {
+  } else if (node.kind == ast.SyntaxKind.NullKeyword) {
     return { type: "Literal", value: null };
   } else {
     throw new UnsupportedSyntaxError(node);
@@ -239,6 +240,6 @@ export function withStartEnd<T extends ESTree.Node>(esNode: T, nodeOrRange: ts.N
 }
 
 export function matchesModifier(node: ts.Node, flags: ts.ModifierFlags) {
-  const nodeFlags = ts.getCombinedModifierFlags(node as any);
+  const nodeFlags = ast.getCombinedModifierFlags(node as any);
   return (nodeFlags & flags) === flags;
 }

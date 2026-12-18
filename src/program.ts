@@ -1,14 +1,9 @@
 import * as path from "node:path";
-import ts from "typescript";
+import type ts6 from "@typescript/typescript6";
+import { ast, backend, type ParsedConfig } from "./typescript/index.js";
 import { DTS_EXTENSIONS } from "./helpers.js";
 
-export const formatHost: ts.FormatDiagnosticsHost = {
-  getCurrentDirectory: () => ts.sys.getCurrentDirectory(),
-  getNewLine: () => ts.sys.newLine,
-  getCanonicalFileName: ts.sys.useCaseSensitiveFileNames ? (f) => f : (f) => f.toLowerCase(),
-};
-
-const DEFAULT_OPTIONS: ts.CompilerOptions = {
+const DEFAULT_OPTIONS: ts6.CompilerOptions = {
   // Ensure ".d.ts" modules are generated
   declaration: true,
   // Skip ".js" generation
@@ -21,12 +16,13 @@ const DEFAULT_OPTIONS: ts.CompilerOptions = {
   declarationMap: false,
   skipLibCheck: true,
   // Ensure we can parse the latest code
-  target: ts.ScriptTarget.ESNext,
+  // (the backend's enum value, which differs from the `typescript` types the options are declared with)
+  target: ast.ScriptTarget.ESNext as number as ts6.ScriptTarget,
   // Allows importing `*.json`
   resolveJsonModule: true,
 };
 
-const configByPath = new Map<string, ts.ParsedCommandLine>();
+const configByPath = new Map<string, ParsedConfig>();
 
 const logCache = (...args: unknown[]) => (process.env.DTS_LOG_CACHE ? console.log("[cache]", ...args) : null);
 
@@ -35,7 +31,7 @@ const logCache = (...args: unknown[]) => (process.env.DTS_LOG_CACHE ? console.lo
  *
  * It starts from the first path and walks up the directory tree until it reaches the second path.
  */
-function cacheConfig([fromPath, toPath]: [from: string, to: string], config: ts.ParsedCommandLine) {
+function cacheConfig([fromPath, toPath]: [from: string, to: string], config: ParsedConfig) {
   logCache(fromPath);
   configByPath.set(fromPath, config);
   while (
@@ -52,10 +48,10 @@ function cacheConfig([fromPath, toPath]: [from: string, to: string], config: ts.
 
 export function getCompilerOptions(
   input: string,
-  overrideOptions: ts.CompilerOptions,
+  overrideOptions: ts6.CompilerOptions,
   overrideConfigPath?: string,
   enableDeclarationMap?: boolean,
-): { dtsFiles: Array<string>; dirName: string; compilerOptions: ts.CompilerOptions } {
+): { dtsFiles: Array<string>; dirName: string; compilerOptions: ts6.CompilerOptions } {
   const compilerOptions = {
     ...DEFAULT_OPTIONS,
     ...overrideOptions,
@@ -73,19 +69,18 @@ export function getCompilerOptions(
     logCache("miss", cacheKey);
     const configPath = overrideConfigPath
       ? path.resolve(process.cwd(), overrideConfigPath)
-      : ts.findConfigFile(dirName, ts.sys.fileExists);
+      : backend.findConfigFile(dirName);
     if (!configPath) {
       return { dtsFiles, dirName, compilerOptions };
     }
     const inputDirName = dirName;
     dirName = path.dirname(configPath);
-    const { config, error } = ts.readConfigFile(configPath, ts.sys.readFile);
-    if (error) {
-      console.error(ts.formatDiagnostic(error, formatHost));
+    const configContents = backend.parseConfigFile(configPath);
+    if ("error" in configContents) {
+      console.error(configContents.error);
       return { dtsFiles, dirName, compilerOptions };
     }
-    logCache("tsconfig", config);
-    const configContents = ts.parseJsonConfigFileContent(config, ts.sys, dirName);
+    logCache("tsconfig", configContents.options);
     if (overrideConfigPath) {
       // if a custom config is provided, we always only use that one
       cacheConfig([overrideConfigPath, overrideConfigPath], configContents);
@@ -99,8 +94,8 @@ export function getCompilerOptions(
   const { fileNames, options, errors } = configByPath.get(cacheKey)!;
 
   dtsFiles = fileNames.filter((name) => DTS_EXTENSIONS.test(name));
-  if (errors.length) {
-    console.error(ts.formatDiagnostics(errors, formatHost));
+  if (errors) {
+    console.error(errors);
     return { dtsFiles, dirName, compilerOptions };
   }
   return {
@@ -115,21 +110,17 @@ export function getCompilerOptions(
 
 export function createProgram(
   fileName: string,
-  overrideOptions: ts.CompilerOptions,
+  overrideOptions: ts6.CompilerOptions,
   tsconfig?: string,
   enableDeclarationMap?: boolean,
 ) {
   const { dtsFiles, compilerOptions } = getCompilerOptions(fileName, overrideOptions, tsconfig, enableDeclarationMap);
-  return ts.createProgram(
-    [fileName].concat(Array.from(dtsFiles)),
-    compilerOptions,
-    ts.createCompilerHost(compilerOptions, true),
-  );
+  return backend.createProgram([fileName].concat(Array.from(dtsFiles)), compilerOptions);
 }
 
 export function createPrograms(
   input: Array<string>,
-  overrideOptions: ts.CompilerOptions,
+  overrideOptions: ts6.CompilerOptions,
   tsconfig?: string,
   enableDeclarationMap?: boolean,
 ) {
@@ -137,7 +128,7 @@ export function createPrograms(
   const dtsFiles: Set<string> = new Set();
   let inputs: Array<string> = [];
   let dirName = "";
-  let compilerOptions: ts.CompilerOptions = {};
+  let compilerOptions: ts6.CompilerOptions = {};
 
   for (let main of input) {
     if (DTS_EXTENSIONS.test(main)) {
@@ -157,9 +148,7 @@ export function createPrograms(
     if (options.dirName === dirName) {
       inputs.push(main);
     } else {
-      const host = ts.createCompilerHost(compilerOptions, true);
-      const program = ts.createProgram(inputs.concat(Array.from(dtsFiles)), compilerOptions, host);
-      programs.push(program);
+      programs.push(backend.createProgram(inputs.concat(Array.from(dtsFiles)), compilerOptions));
 
       inputs = [main];
       ({ dirName, compilerOptions } = options);
@@ -167,9 +156,7 @@ export function createPrograms(
   }
 
   if (inputs.length) {
-    const host = ts.createCompilerHost(compilerOptions, true);
-    const program = ts.createProgram(inputs.concat(Array.from(dtsFiles)), compilerOptions, host);
-    programs.push(program);
+    programs.push(backend.createProgram(inputs.concat(Array.from(dtsFiles)), compilerOptions));
   }
 
   return programs;
