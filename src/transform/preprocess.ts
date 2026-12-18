@@ -304,22 +304,47 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
   if (exportedNames.size) {
     code.append(`\nexport { ${[...exportedNames].join(", ")} };\n`);
   }
-  if(isJSON && exportedNames.size) {
+  if (isJSON) {
     /**
      * Add default export for JSON modules.
-     * 
+     *
      * The typescript compiler only generate named exports for each top-level key,
      * but we also need a default export for JSON modules in most cases.
      * This also aligns with the behavior of `@rollup/plugin-json`.
+     *
+     * Keys that are reserved words are exported under an alias
+     * (`export { _class as class }`), so also collect them from export statements.
+     * Drop a `default` alias, since the default export below is the whole object.
      */
-    defaultExport = uniqName("export_default");
-    code.append([
-      `\ndeclare const ${defaultExport}: {`,
-      [...exportedNames].map(name => `  ${name}: typeof ${name};`).join("\n"),
-      `};`,
-      `export default ${defaultExport};\n` 
-      ].join('\n')
-    );
+    const jsonKeys = new Map<string, string>();
+    for (const name of exportedNames) {
+      jsonKeys.set(name, name);
+    }
+    for (const node of sourceFile.statements) {
+      if (!ts.isExportDeclaration(node) || !node.exportClause || !ts.isNamedExports(node.exportClause)) {
+        continue;
+      }
+      const { elements } = node.exportClause;
+      for (const element of elements) {
+        jsonKeys.set(element.name.text, (element.propertyName ?? element.name).text);
+      }
+      const kept = elements.filter((element) => element.name.text !== "default");
+      if (kept.length < elements.length) {
+        const specifiers = kept.map((element) => element.getText()).join(", ");
+        code.overwrite(node.getStart(), node.getEnd(), kept.length ? `export { ${specifiers} };` : "");
+      }
+    }
+    if (jsonKeys.size) {
+      defaultExport = uniqName("export_default");
+      code.append(
+        [
+          `\ndeclare const ${defaultExport}: {`,
+          [...jsonKeys].map(([key, local]) => `  ${key}: typeof ${local};`).join("\n"),
+          `};`,
+          `export default ${defaultExport};\n`,
+        ].join("\n"),
+      );
+    }
   }
   for (const [fileId, importName] of inlineImports.entries()) {
     code.prepend(`import * as ${importName} from "${fileId}";\n`);
