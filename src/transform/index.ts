@@ -6,7 +6,7 @@ import { NamespaceFixer } from "./NamespaceFixer.js";
 import { preProcess } from "./preprocess.js";
 import { convert } from "./Transformer.js";
 import { TypeOnlyFixer } from "./TypeOnlyFixer.js";
-import { parse, trimExtension, JSON_EXTENSIONS, DTS_EXTENSIONS } from "../helpers.js";
+import { parse, JSON_EXTENSIONS, DTS_EXTENSIONS } from "../helpers.js";
 import { ModuleDeclarationFixer } from "./ModuleDeclarationFixer.js";
 import MagicString from "magic-string";
 import { loadInputSourcemap, hydrateSourcemap, type InputSourceMap, type SourcemapInfo } from "./sourcemap.js";
@@ -83,15 +83,12 @@ export const transform = (enableSourcemap: boolean) => {
       };
     },
 
-    transform(code, fileName, inputMapTextOrOptions?: string | {}) {
-      // `fileName` may not match the name in the moduleIds,
-      // as we generate the `fileName` manually in the previews step,
-      // so we need to find the correct moduleId.
-      const name = trimExtension(fileName);
-      const moduleIds = this.getModuleIds();
-      const moduleId = Array.from(moduleIds).find((id) => trimExtension(id) === name);
-      const isEntry = Boolean(moduleId && this.getModuleInfo(moduleId)?.isEntry);
-      const isJSON = Boolean(moduleId && JSON_EXTENSIONS.test(moduleId));
+    transform(code, fileName, inputMapTextOrOptions?: string | {}, moduleId: string = fileName) {
+      // `fileName` is the declaration file being transformed. For `.ts` and `.json`
+      // modules it's generated from the module id (`foo.json` → `foo.d.ts`), so it
+      // can be the id of another module, such as an entry `foo.d.ts`.
+      const isEntry = Boolean(this.getModuleInfo(moduleId)?.isEntry);
+      const isJSON = JSON_EXTENSIONS.test(moduleId);
       const inputMapText = typeof inputMapTextOrOptions === "string" ? inputMapTextOrOptions : undefined;
 
       // Preserve original code for loadInputSourcemap() before preProcess strips sourceMappingURL
@@ -99,9 +96,9 @@ export const transform = (enableSourcemap: boolean) => {
 
       let sourceFile = parse(fileName, code);
       const preprocessed = preProcess({ sourceFile, isEntry, isJSON });
-      // `sourceFile.fileName` here uses forward slashes
-      allTypeReferences.set(sourceFile.fileName, preprocessed.typeReferences);
-      allFileReferences.set(sourceFile.fileName, preprocessed.fileReferences);
+      // Keyed by module id, as `renderChunk` looks them up
+      allTypeReferences.set(moduleId, preprocessed.typeReferences);
+      allFileReferences.set(moduleId, preprocessed.fileReferences);
 
       code = preprocessed.code.toString();
 
@@ -144,10 +141,10 @@ export const transform = (enableSourcemap: boolean) => {
       const fileReferences = new Set<string>();
 
       for (const fileName of Object.keys(chunk.modules)) {
-        for (const ref of allTypeReferences.get(fileName.split("\\").join("/")) || []) {
+        for (const ref of allTypeReferences.get(fileName) || []) {
           typeReferences.add(ref);
         }
-        for (const ref of allFileReferences.get(fileName.split("\\").join("/")) || []) {
+        for (const ref of allFileReferences.get(fileName) || []) {
           if (ref.startsWith(".")) {
             // Need absolute path of the target file here
             const absolutePathToOriginal = path.join(path.dirname(fileName), ref);

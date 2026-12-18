@@ -166,7 +166,7 @@ const plugin: PluginImpl<Options> = (options = {}) => {
         const module = getModule(ctx, declarationId, declarationCode);
         if (module) {
           watchFiles(module);
-          return transformPlugin.transform.call(this, module.code, declarationId);
+          return transformPlugin.transform.call(this, module.code, declarationId, undefined, id);
         }
         return null;
       };
@@ -215,7 +215,7 @@ const plugin: PluginImpl<Options> = (options = {}) => {
         const cleanDeclarationText = declarationText.replace(/\n?\/\/# sourceMappingURL=[^\n]+/, "");
 
         // Pass declaration map text to transform for sourcemap hydration
-        return transformPlugin.transform.call(this, cleanDeclarationText, declarationId, declarationMapText);
+        return transformPlugin.transform.call(this, cleanDeclarationText, declarationId, declarationMapText, id);
       };
 
       // if it's a .d.ts file, handle it as-is
