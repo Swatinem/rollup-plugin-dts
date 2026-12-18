@@ -109,8 +109,8 @@ export async function assertDownstream(
   downstream: DownstreamCase[],
   bless: boolean,
 ) {
-  // Type-check the bundled output with the native TypeScript 7 compiler
-  // ("typescript" resolves to @typescript/typescript6, whose bin is `tsc6`).
+  // Type-check the bundled output with the native TypeScript 7 compiler, from a devDependency
+  // alias that stays installed when CI replaces `typescript` with an older version.
   const tscBin = path.resolve("node_modules/@typescript/native/bin/tsc");
 
   for (const testCase of downstream) {

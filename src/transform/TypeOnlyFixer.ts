@@ -1,7 +1,7 @@
 import MagicString from "magic-string";
-import ts from "typescript";
+import type * as ts from "typescript/ast";
+import { ast, backend, type ReferenceCounter } from "../typescript/index.js";
 import { parse } from "../helpers.js";
-import { LanguageService } from "./languageService.js";
 
 type ImportDeclarationWithClause = ts.ImportDeclaration & Required<Pick<ts.ImportDeclaration, 'importClause'>>;
 type ExportDeclarationWithClause = ts.ExportDeclaration & Required<Pick<ts.ExportDeclaration, 'exportClause'>>;
@@ -10,7 +10,7 @@ export class TypeOnlyFixer {
   private readonly rawCode: string;
   private readonly code: MagicString;
   private readonly source: ts.SourceFile;
-  private service: LanguageService | undefined;
+  private references: ReferenceCounter | undefined;
 
   private types: Set<string> = new Set();
   private values: Set<string> = new Set();
@@ -31,8 +31,12 @@ export class TypeOnlyFixer {
     this.analyze(this.source.statements);
 
     if(this.typeHints.size || this.reExportTypeHints.size) {
-      this.service = new LanguageService(this.rawCode);
-      this.importNodes.forEach((node) => this.fixTypeOnlyImport(node));
+      this.references = backend.createReferenceCounter(this.rawCode);
+      try {
+        this.importNodes.forEach((node) => this.fixTypeOnlyImport(node));
+      } finally {
+        this.references.dispose();
+      }
     }
     if(this.types.size) {
       this.exportNodes.forEach((node) => this.fixTypeOnlyExport(node));
@@ -71,7 +75,7 @@ export class TypeOnlyFixer {
       }
     }
 
-    if(namedBindings && ts.isNamespaceImport(namedBindings)) {
+    if(namedBindings && ast.isNamespaceImport(namedBindings)) {
       const name = namedBindings.name.text;
       if(this.isTypeOnly(name)) {
         if(this.isUselessImport(namedBindings.name)) {
@@ -85,7 +89,7 @@ export class TypeOnlyFixer {
       }
     }
 
-    if(namedBindings && ts.isNamedImports(namedBindings)) {
+    if(namedBindings && ast.isNamedImports(namedBindings)) {
       const typeNames: string[] = [];
       const valueNames: string[] = [];
 
@@ -124,7 +128,7 @@ export class TypeOnlyFixer {
     const valueExports: string[] = [];
     const specifier = node.moduleSpecifier?.getText();
 
-    if(ts.isNamespaceExport(node.exportClause)) {
+    if(ast.isNamespaceExport(node.exportClause)) {
       const name = node.exportClause.name.text;
       if(this.isReExportTypeOnly(name)) {
         // export * as A from 'a';   ->   export type * as A from 'a';
@@ -134,7 +138,7 @@ export class TypeOnlyFixer {
       }
     }
 
-    if(ts.isNamedExports(node.exportClause)) {
+    if(ast.isNamedExports(node.exportClause)) {
       const typeNames: string[] = [];
       const valueNames: string[] = [];
 
@@ -171,22 +175,22 @@ export class TypeOnlyFixer {
 
   private analyze(nodes: Iterable<ts.Node>) {
     for (const node of nodes) {
-      if(ts.isImportDeclaration(node) && node.importClause) {
+      if(ast.isImportDeclaration(node) && node.importClause) {
         this.importNodes.push(node as ImportDeclarationWithClause);
         continue;
       }
 
-      if(ts.isExportDeclaration(node) && node.exportClause) {
+      if(ast.isExportDeclaration(node) && node.exportClause) {
         this.exportNodes.push(node as ExportDeclarationWithClause);
         continue;
       }
 
-      if (ts.isInterfaceDeclaration(node)) {
+      if (ast.isInterfaceDeclaration(node)) {
         this.types.add(node.name.text);
         continue;
       }
 
-      if(ts.isTypeAliasDeclaration(node)) {
+      if(ast.isTypeAliasDeclaration(node)) {
         const alias = node.name.text;
         this.types.add(alias);
 
@@ -197,7 +201,7 @@ export class TypeOnlyFixer {
          * 
          * Issue: https://github.com/Swatinem/rollup-plugin-dts/issues/340
          */
-        // if (ts.isTypeReferenceNode(node.type) && ts.isIdentifier(node.type.typeName)) {
+        // if (ast.isTypeReferenceNode(node.type) && ast.isIdentifier(node.type.typeName)) {
         //   const reference = node.type.typeName.text;
         //   const aliasHint = parseTypeOnlyName(alias);
 
@@ -217,14 +221,14 @@ export class TypeOnlyFixer {
       }
 
       if (
-        ts.isEnumDeclaration(node) ||
-        ts.isFunctionDeclaration(node) ||
-        ts.isClassDeclaration(node) ||
-        ts.isVariableStatement(node)
+        ast.isEnumDeclaration(node) ||
+        ast.isFunctionDeclaration(node) ||
+        ast.isClassDeclaration(node) ||
+        ast.isVariableStatement(node)
       ) {
-        if (ts.isVariableStatement(node)) {
+        if (ast.isVariableStatement(node)) {
           for (const declaration of node.declarationList.declarations) {
-            if (ts.isIdentifier(declaration.name)) {
+            if (ast.isIdentifier(declaration.name)) {
               this.values.add(declaration.name.text);
             }
           }
@@ -236,13 +240,13 @@ export class TypeOnlyFixer {
         continue;
       }
 
-      if (ts.isModuleBlock(node)) {
+      if (ast.isModuleBlock(node)) {
         this.analyze(node.statements);
         continue;
       }
 
-      if (ts.isModuleDeclaration(node)) {
-        if (node.name && ts.isIdentifier(node.name)) {
+      if (ast.isModuleDeclaration(node)) {
+        if (node.name && ast.isIdentifier(node.name)) {
           this.values.add(node.name.text);
         }
         this.analyze(node.getChildren());
@@ -259,7 +263,7 @@ export class TypeOnlyFixer {
   // but it can make the output bundles cleaner :)
   private isUselessImport(node: ts.Identifier) {
     // `referenceCount` contains it self.
-    const referenceCount = this.service!.findReferenceCount(node);
+    const referenceCount = this.references!.count(node);
     const typeHintCount = this.typeHints.get(node.text);
     return (typeHintCount && typeHintCount + 1 >= referenceCount);
   }

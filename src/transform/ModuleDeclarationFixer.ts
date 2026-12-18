@@ -1,5 +1,6 @@
 import * as path from "node:path";
-import ts from "typescript";
+import type * as ts from "typescript/ast";
+import { ast } from "../typescript/index.js";
 import MagicString from "magic-string";
 import type { RenderedChunk } from "rollup";
 import { parse } from "../helpers.js";
@@ -32,17 +33,17 @@ function getAugmentedNames(body: ts.ModuleBlock) {
   const names: string[] = [];
   for (const statement of body.statements) {
     if (
-      (ts.isInterfaceDeclaration(statement) ||
-        ts.isClassDeclaration(statement) ||
-        ts.isFunctionDeclaration(statement) ||
-        ts.isEnumDeclaration(statement) ||
-        ts.isTypeAliasDeclaration(statement)) &&
+      (ast.isInterfaceDeclaration(statement) ||
+        ast.isClassDeclaration(statement) ||
+        ast.isFunctionDeclaration(statement) ||
+        ast.isEnumDeclaration(statement) ||
+        ast.isTypeAliasDeclaration(statement)) &&
       statement.name
     ) {
       names.push(statement.name.text);
-    } else if (ts.isVariableStatement(statement)) {
+    } else if (ast.isVariableStatement(statement)) {
       for (const declaration of statement.declarationList.declarations) {
-        if (ts.isIdentifier(declaration.name)) {
+        if (ast.isIdentifier(declaration.name)) {
           names.push(declaration.name.text);
         }
       }
@@ -113,7 +114,7 @@ export class ModuleDeclarationFixer {
     let modified = false;
 
     for (const node of this.source.statements) {
-      if (!ts.isModuleDeclaration(node) || !node.body || !ts.isModuleBlock(node.body)) {
+      if (!ast.isModuleDeclaration(node) || !node.body || !ast.isModuleBlock(node.body)) {
         continue;
       }
 
@@ -144,7 +145,7 @@ export class ModuleDeclarationFixer {
         );
       } else {
         const quote =
-          node.name.kind === ts.SyntaxKind.StringLiteral && "singleQuote" in node.name && node.name.singleQuote
+          node.name.kind === ast.SyntaxKind.StringLiteral && "singleQuote" in node.name && node.name.singleQuote
             ? "'"
             : '"';
         specifier = `${quote}${this.formatChunkReference(target.chunkFileName, target.jsExt)}${quote}`;

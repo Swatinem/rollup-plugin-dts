@@ -6,7 +6,7 @@ import {
   type RollupOptions,
   VERSION as rollupVersionMajorMinorPatch,
 } from "rollup";
-import ts from "typescript";
+import { backend } from "../src/typescript/index.js";
 import dts, { type Options } from "../src/index.js";
 import type { DownstreamCase } from "./downstream-helpers.js";
 import { exists } from "./utils.js";
@@ -16,6 +16,8 @@ export interface Meta {
   rollupOptions: RollupOptions;
   skip?: boolean;
   expectedError?: string;
+  /** Parts of the expected error message, for messages that differ between TypeScript versions */
+  expectedErrorIncludes?: string[];
   downstream?: DownstreamCase[];
   expectedWarnings?: string[];
   tsVersion?: string;
@@ -40,13 +42,20 @@ export async function loadFixtureMeta(dir: string): Promise<Meta> {
   return meta;
 }
 
+/** Whether `actual` is at least the `major.minor` version `required` */
+export function isVersionAtLeast(actual: string, required: string) {
+  const [major = 0, minor = 0] = actual.split(".").map(Number);
+  const [reqMajor = 0, reqMinor = 0] = required.split(".").map(Number);
+  return major > reqMajor || (major === reqMajor && minor >= reqMinor);
+}
+
+export function isTsVersionAtLeast(version: string) {
+  return isVersionAtLeast(backend.version, version);
+}
+
 export const isFixtureSupported = (meta: Meta) => {
-  if (meta.tsVersion) {
-    const [major, minor] = ts.versionMajorMinor.split(".").map(Number) as [number, number];
-    const [reqMajor, reqMinor] = meta.tsVersion.split(".").map(Number) as [number, number];
-    if (major < reqMajor || (major === reqMajor && minor < reqMinor)) {
-      return false;
-    }
+  if (meta.tsVersion && !isTsVersionAtLeast(meta.tsVersion)) {
+    return false;
   }
 
   if (meta.rollupVersion) {

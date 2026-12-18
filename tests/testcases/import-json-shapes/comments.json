@@ -1,0 +1,5 @@
+{
+  // TypeScript also accepts comments and trailing commas in JSON files
+  "count": 1,
+  "flags": [true, false,],
+}

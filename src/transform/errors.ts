@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import type * as codeFrame from "@babel/code-frame";
-import type ts from "typescript";
+import type * as ts from "typescript/ast";
 
 function getCodeFrame(): typeof codeFrame.codeFrameColumns | undefined {
   let codeFrameColumns = undefined;

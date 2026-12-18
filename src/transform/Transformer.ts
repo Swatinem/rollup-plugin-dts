@@ -1,5 +1,6 @@
 import type * as ESTree from "estree";
-import ts from "typescript";
+import type * as ts from "typescript/ast";
+import { ast } from "../typescript/index.js";
 import { convertExpression, createIdentifier, createProgram, withStartEnd } from "./astHelpers.js";
 import { DeclarationScope } from "./DeclarationScope.js";
 import { UnsupportedSyntaxError } from "./errors.js";
@@ -23,30 +24,30 @@ function collectTopLevelNames(sourceFile: ts.SourceFile): Set<string> {
   const names = new Set<string>();
   for (const stmt of sourceFile.statements) {
     if (
-      (ts.isEnumDeclaration(stmt) ||
-        ts.isFunctionDeclaration(stmt) ||
-        ts.isClassDeclaration(stmt) ||
-        ts.isInterfaceDeclaration(stmt) ||
-        ts.isTypeAliasDeclaration(stmt) ||
-        ts.isModuleDeclaration(stmt) ||
-        ts.isImportEqualsDeclaration(stmt)) &&
+      (ast.isEnumDeclaration(stmt) ||
+        ast.isFunctionDeclaration(stmt) ||
+        ast.isClassDeclaration(stmt) ||
+        ast.isInterfaceDeclaration(stmt) ||
+        ast.isTypeAliasDeclaration(stmt) ||
+        ast.isModuleDeclaration(stmt) ||
+        ast.isImportEqualsDeclaration(stmt)) &&
       stmt.name &&
-      ts.isIdentifier(stmt.name)
+      ast.isIdentifier(stmt.name)
     ) {
       names.add(stmt.name.text);
-    } else if (ts.isVariableStatement(stmt)) {
+    } else if (ast.isVariableStatement(stmt)) {
       for (const decl of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) {
+        if (ast.isIdentifier(decl.name)) {
           names.add(decl.name.text);
         }
       }
-    } else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+    } else if (ast.isImportDeclaration(stmt) && stmt.importClause) {
       const { name, namedBindings } = stmt.importClause;
       if (name) {
         names.add(name.text);
       }
       if (namedBindings) {
-        if (ts.isNamespaceImport(namedBindings)) {
+        if (ast.isNamespaceImport(namedBindings)) {
           names.add(namedBindings.name.text);
         } else {
           for (const el of namedBindings.elements) {
@@ -116,32 +117,32 @@ class Transformer {
   }
 
   convertStatement(node: ts.Node) {
-    if (ts.isEnumDeclaration(node)) {
+    if (ast.isEnumDeclaration(node)) {
       return this.convertEnumDeclaration(node);
     }
-    if (ts.isFunctionDeclaration(node)) {
+    if (ast.isFunctionDeclaration(node)) {
       return this.convertFunctionDeclaration(node);
     }
-    if (ts.isInterfaceDeclaration(node) || ts.isClassDeclaration(node)) {
+    if (ast.isInterfaceDeclaration(node) || ast.isClassDeclaration(node)) {
       return this.convertClassOrInterfaceDeclaration(node);
     }
-    if (ts.isTypeAliasDeclaration(node)) {
+    if (ast.isTypeAliasDeclaration(node)) {
       return this.convertTypeAliasDeclaration(node);
     }
-    if (ts.isVariableStatement(node)) {
+    if (ast.isVariableStatement(node)) {
       return this.convertVariableStatement(node);
     }
-    if (ts.isExportDeclaration(node) || ts.isExportAssignment(node)) {
+    if (ast.isExportDeclaration(node) || ast.isExportAssignment(node)) {
       return this.convertExportDeclaration(node);
     }
-    if (ts.isModuleDeclaration(node)) {
+    if (ast.isModuleDeclaration(node)) {
       return this.convertNamespaceDeclaration(node);
     }
-    if (node.kind === ts.SyntaxKind.NamespaceExportDeclaration) {
+    if (node.kind === ast.SyntaxKind.NamespaceExportDeclaration) {
       // just ignore `export as namespace FOO` statements…
       return this.removeStatement(node);
     }
-    if (ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node)) {
+    if (ast.isImportDeclaration(node) || ast.isImportEqualsDeclaration(node)) {
       return this.convertImportDeclaration(node);
     } else {
       throw new UnsupportedSyntaxError(node);
@@ -165,9 +166,7 @@ class Transformer {
     // pull in all the things referenced inside.
     // so for this case, we need to figure out some way so that rollup does
     // the right thing and not rename these…
-    const isGlobalAugmentation = node.flags & ts.NodeFlags.GlobalAugmentation;
-
-    if (isGlobalAugmentation || !ts.isIdentifier(node.name)) {
+    if (ast.isGlobalAugmentation(node) || !ast.isIdentifier(node.name)) {
       const scope = this.createDeclaration(node);
       scope.convertNamespace(node, true);
       return;
@@ -232,7 +231,7 @@ class Transformer {
       throw new UnsupportedSyntaxError(node, "VariableStatement with more than one declaration not yet supported");
     }
     for (const decl of declarations) {
-      if (!ts.isIdentifier(decl.name)) {
+      if (!ast.isIdentifier(decl.name)) {
         throw new UnsupportedSyntaxError(node, "VariableDeclaration must have a name");
       }
 
@@ -248,29 +247,29 @@ class Transformer {
 
   // Helper to track identifier references in expressions
   private trackExpressionReferences(expr: ts.Expression, scope: DeclarationScope) {
-    if (ts.isIdentifier(expr)) {
+    if (ast.isIdentifier(expr)) {
       scope.pushIdentifierReference(expr);
-    } else if (ts.isObjectLiteralExpression(expr)) {
+    } else if (ast.isObjectLiteralExpression(expr)) {
       for (const prop of expr.properties) {
-        if (ts.isShorthandPropertyAssignment(prop)) {
+        if (ast.isShorthandPropertyAssignment(prop) && ast.isIdentifier(prop.name)) {
           scope.pushIdentifierReference(prop.name);
-        } else if (ts.isPropertyAssignment(prop)) {
+        } else if (ast.isPropertyAssignment(prop)) {
           this.trackExpressionReferences(prop.initializer, scope);
         }
       }
-    } else if (ts.isArrayLiteralExpression(expr)) {
+    } else if (ast.isArrayLiteralExpression(expr)) {
       for (const elem of expr.elements) {
-        if (ts.isExpression(elem)) {
+        if (ast.isExpression(elem)) {
           this.trackExpressionReferences(elem, scope);
         }
       }
-    } else if (ts.isPropertyAccessExpression(expr)) {
+    } else if (ast.isPropertyAccessExpression(expr)) {
       this.trackExpressionReferences(expr.expression, scope);
     }
   }
 
   convertExportDeclaration(node: ts.ExportDeclaration | ts.ExportAssignment) {
-    if (ts.isExportAssignment(node)) {
+    if (ast.isExportAssignment(node)) {
       this.pushStatement(
         withStartEnd(
           {
@@ -298,7 +297,7 @@ class Transformer {
           node,
         ),
       );
-    } else if (ts.isNamespaceExport(node.exportClause)) {
+    } else if (ast.isNamespaceExport(node.exportClause)) {
       // export * as name from './other'
       this.pushStatement(
         withStartEnd(
@@ -334,15 +333,15 @@ class Transformer {
   }
 
   convertImportDeclaration(node: ts.ImportDeclaration | ts.ImportEqualsDeclaration) {
-    if (ts.isImportEqualsDeclaration(node)) {
-      if (ts.isEntityName(node.moduleReference)) {
+    if (ast.isImportEqualsDeclaration(node)) {
+      if (ast.isEntityName(node.moduleReference)) {
         const scope = this.createDeclaration(node, node.name);
         scope.pushReference(scope.convertEntityName(node.moduleReference));
         return;
       }
 
       // assume its like `import default`
-      if (!ts.isExternalModuleReference(node.moduleReference)) {
+      if (!ast.isExternalModuleReference(node.moduleReference)) {
         throw new UnsupportedSyntaxError(node, "ImportEquals should have a literal source.");
       }
       this.pushStatement(
@@ -390,7 +389,7 @@ class Transformer {
   }
 
   convertNamedImportBindings(node: ts.NamedImportBindings): ESTreeImports {
-    if (ts.isNamedImports(node)) {
+    if (ast.isNamedImports(node)) {
       return node.elements.map((el) => {
         const local = createIdentifier(el.name);
         const imported = el.propertyName ? createIdentifier(el.propertyName) : local;
