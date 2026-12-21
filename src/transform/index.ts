@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import type { OutputBundle, Plugin } from "rollup";
+import type { OutputBundle, OutputOptions, Plugin } from "rollup";
 import remapping from "@jridgewell/remapping";
 import type { RawSourceMap } from "@jridgewell/remapping";
 import { NamespaceFixer } from "./NamespaceFixer.js";
@@ -68,7 +68,7 @@ export const transform = (enableSourcemap: boolean) => {
       };
     },
 
-    outputOptions(options) {
+    outputOptions(options): OutputOptions {
       return {
         ...options,
         chunkFileNames: options.chunkFileNames || "[name]-[hash].d.ts",

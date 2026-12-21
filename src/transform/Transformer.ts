@@ -271,12 +271,28 @@ class Transformer {
 
   convertExportDeclaration(node: ts.ExportDeclaration | ts.ExportAssignment) {
     if (ts.isExportAssignment(node)) {
+      // Encode `export default Foo` as the live binding `export { Foo as default }`.
+      // Otherwise Rollup >= 5.0.4 may render a `var Foo_default = Foo` snapshot
+      // when the default export is referenced earlier in an import cycle.
+      // Globals (no local binding) keep the old encoding, as Rollup cannot export them by name.
+      const local =
+        ts.isIdentifier(node.expression) && this.topLevelNames.has(node.expression.text)
+          ? createIdentifier(node.expression)
+          : undefined;
       this.pushStatement(
         withStartEnd(
-          {
-            type: "ExportDefaultDeclaration",
-            declaration: convertExpression(node.expression),
-          },
+          local
+            ? {
+                type: "ExportNamedDeclaration",
+                declaration: null,
+                specifiers: [{ type: "ExportSpecifier", local, exported: { ...local, name: "default" } }],
+                source: null,
+                attributes: [],
+              }
+            : {
+                type: "ExportDefaultDeclaration",
+                declaration: convertExpression(node.expression),
+              },
           node,
         ),
       );

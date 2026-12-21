@@ -30,6 +30,16 @@ jobs:
         continue-on-error: true
         run: bash <(curl -s https://codecov.io/bash) -t ${{secrets.CODECOV_TOKEN}} -B ${{ github.ref }} -f coverage/coverage-final.json
 
+      # test against Rollup 5 (requires Node >= 22.22),
+      # then restore the locked dependencies for the steps below
+      - name: test against Rollup 5
+        if: matrix.node == 'latest'
+        shell: bash
+        run: |
+          npm install --no-save rollup@5
+          node .build/tests/index.js
+          npm ci
+
       # test against TypeScript 5
       - run: npm install typescript@5
       # aka `npm test` without the `pretest/build`
