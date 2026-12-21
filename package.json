@@ -48,17 +48,17 @@
     "trailingComma": "all"
   },
   "devDependencies": {
-    "@babel/code-frame": "^8.1.5",
+    "@babel/code-frame": "^8.1.8",
     "@jridgewell/trace-mapping": "^0.3.31",
     "@types/babel__code-frame": "^7.27.0",
     "@types/convert-source-map": "^2.0.3",
     "@types/d3-drag": "^3.0.7",
     "@types/estree": "1.0.11",
     "@types/node": "^26.6.12",
-    "@types/react": "^19.3.3",
-    "@typescript/native": "npm:typescript@^7.0.2",
+    "@types/react": "^19.3.4",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "c8": "^12.0.0",
-    "rollup": "4.71.0",
+    "rollup": "4.71.1",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "peerDependencies": {
@@ -72,7 +72,7 @@
     }
   },
   "optionalDependencies": {
-    "@babel/code-frame": "^8.1.5"
+    "@babel/code-frame": "^8.1.8"
   },
   "dependencies": {
     "@jridgewell/remapping": "^2.3.5",
