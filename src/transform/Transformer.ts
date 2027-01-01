@@ -1,6 +1,6 @@
 import type * as ESTree from "estree";
 import ts from "typescript";
-import { convertExpression, createIdentifier, createProgram, withStartEnd } from "./astHelpers.js";
+import { collectBindingNames, convertExpression, createIdentifier, createProgram, withStartEnd } from "./astHelpers.js";
 import { DeclarationScope } from "./DeclarationScope.js";
 import { UnsupportedSyntaxError } from "./errors.js";
 
@@ -36,8 +36,8 @@ function collectTopLevelNames(sourceFile: ts.SourceFile): Set<string> {
       names.add(stmt.name.text);
     } else if (ts.isVariableStatement(stmt)) {
       for (const decl of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) {
-          names.add(decl.name.text);
+        for (const id of collectBindingNames(decl.name)) {
+          names.add(id.text);
         }
       }
     } else if (ts.isImportDeclaration(stmt) && stmt.importClause) {
@@ -232,18 +232,135 @@ class Transformer {
       throw new UnsupportedSyntaxError(node, "VariableStatement with more than one declaration not yet supported");
     }
     for (const decl of declarations) {
-      if (!ts.isIdentifier(decl.name)) {
-        throw new UnsupportedSyntaxError(node, "VariableDeclaration must have a name");
+      if (ts.isIdentifier(decl.name)) {
+        const scope = this.createDeclaration(node, decl.name);
+        scope.convertTypeNode(decl.type);
+
+        // Track references in the initializer (e.g., for object literals)
+        if (decl.initializer) {
+          this.trackExpressionReferences(decl.initializer, scope);
+        }
+        continue;
       }
 
-      const scope = this.createDeclaration(node, decl.name);
+      const { flags } = node.declarationList;
+      const kw = flags & ts.NodeFlags.Let ? "let" : flags & ts.NodeFlags.Const ? "const" : "var";
+      const declStart = node.getStart();
+      const kwEnd = node.declarationList.getStart() + kw.length;
+      const kind = this.sourceFile.text.slice(declStart, kwEnd);
+      const range = { start: declStart, end: node.getEnd() };
+      const scope = new DeclarationScope({ range: { start: node.getFullStart(), end: node.getEnd() }, topLevelNames: this.topLevelNames });
       scope.convertTypeNode(decl.type);
-
-      // Track references in the initializer (e.g., for object literals)
       if (decl.initializer) {
         this.trackExpressionReferences(decl.initializer, scope);
       }
+
+      const refs: ESTree.Expression[] = [];
+      for (const param of scope.declaration.params) {
+        if (param.type === "AssignmentPattern") {
+          refs.push(param.right);
+        }
+      }
+
+      const declarator: ESTree.VariableDeclarator = withStartEnd(
+        {
+          type: "VariableDeclarator",
+          id: this.convertBindingPattern(decl.name),
+          init:
+            refs.length > 0
+              ? {
+                  type: "ArrayExpression",
+                  elements: refs,
+                }
+              : null,
+        },
+        decl,
+      );
+
+      this.pushStatement(
+        withStartEnd(
+          {
+            type: "VariableDeclaration",
+            kind: kind as ESTree.VariableDeclaration["kind"],
+            declarations: [declarator],
+          },
+          range,
+        ),
+      );
     }
+  }
+
+  private convertBindingPattern(name: ts.BindingName): ESTree.Pattern {
+    if (ts.isIdentifier(name)) {
+      return createIdentifier(name);
+    }
+    if (ts.isArrayBindingPattern(name)) {
+      return withStartEnd<ESTree.ArrayPattern>(
+        {
+          type: "ArrayPattern",
+          elements: name.elements.map((el) => {
+            if (ts.isOmittedExpression(el)) {
+              return null;
+            }
+            const target = this.convertBindingPattern(el.name);
+            if (el.dotDotDotToken) {
+              return withStartEnd<ESTree.RestElement>(
+                {
+                  type: "RestElement",
+                  argument: target,
+                },
+                el,
+              );
+            }
+            return target;
+          }),
+        },
+        name,
+      );
+    }
+    return withStartEnd<ESTree.ObjectPattern>(
+      {
+        type: "ObjectPattern",
+        properties: name.elements.map((el): ESTree.AssignmentProperty | ESTree.RestElement => {
+          const target = this.convertBindingPattern(el.name);
+          if (el.dotDotDotToken) {
+            return withStartEnd<ESTree.RestElement>(
+              {
+                type: "RestElement",
+                argument: target,
+              },
+              el,
+            );
+          }
+          const shorthand = !el.propertyName;
+          let key: ESTree.Expression;
+          if (!el.propertyName) {
+            key = createIdentifier(el.name as ts.Identifier);
+          } else if (ts.isIdentifier(el.propertyName) || ts.isStringLiteral(el.propertyName)) {
+            key = createIdentifier(el.propertyName);
+          } else if (ts.isNumericLiteral(el.propertyName)) {
+            key = { type: "Literal", value: Number(el.propertyName.text), raw: el.propertyName.text };
+          } else if (ts.isComputedPropertyName(el.propertyName)) {
+            key = convertExpression(el.propertyName.expression);
+          } else {
+            throw new UnsupportedSyntaxError(el.propertyName, "Unsupported property name in binding pattern");
+          }
+          return withStartEnd<ESTree.AssignmentProperty>(
+            {
+              type: "Property",
+              kind: "init",
+              method: false,
+              shorthand,
+              computed: Boolean(el.propertyName && ts.isComputedPropertyName(el.propertyName)),
+              key,
+              value: target,
+            },
+            el,
+          );
+        }),
+      },
+      name,
+    );
   }
 
   // Helper to track identifier references in expressions

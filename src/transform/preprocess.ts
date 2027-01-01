@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import MagicString from "magic-string";
 import ts from "typescript";
-import { matchesModifier } from "./astHelpers.js";
+import { collectBindingNames, matchesModifier } from "./astHelpers.js";
 import { UnsupportedSyntaxError } from "./errors.js";
 import { createTypeOnlyName, createTypeOnlyReExportName } from './TypeOnlyFixer.js'
 import { encodeResolvedModule } from "./ModuleDeclarationFixer.js";
@@ -160,8 +160,8 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
       // collect all the names, also check if they are exported
       const isExport = matchesModifier(node, ts.ModifierFlags.Export);
       for (const decl of node.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) {
-          const name = decl.name.getText();
+        for (const id of collectBindingNames(decl.name)) {
+          const name = id.getText();
           declaredNames.add(name);
           if (treatAsGlobalModule || isExport) {
             exportedNames.add(name);
@@ -181,7 +181,9 @@ export function preProcess({ sourceFile, isEntry, isJSON }: PreProcessInput): Pr
         // we do reordering after splitting
         const decls = declarations.slice();
         const first = decls.shift()!;
-        pushNamedNode(first.name.getText(), [getStart(node), first.getEnd()]);
+        if (ts.isIdentifier(first.name)) {
+          pushNamedNode(first.name.getText(), [getStart(node), first.getEnd()]);
+        }
         for (const decl of decls) {
           if (ts.isIdentifier(decl.name)) {
             pushNamedNode(decl.name.getText(), [decl.getFullStart(), decl.getEnd()]);
