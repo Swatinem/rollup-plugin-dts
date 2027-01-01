@@ -242,3 +242,17 @@ export function matchesModifier(node: ts.Node, flags: ts.ModifierFlags) {
   const nodeFlags = ts.getCombinedModifierFlags(node as any);
   return (nodeFlags & flags) === flags;
 }
+
+export function collectBindingNames(name: ts.BindingName): ts.Identifier[] {
+  const ids: ts.Identifier[] = [];
+  if (ts.isIdentifier(name)) {
+    ids.push(name);
+  } else {
+    for (const element of name.elements) {
+      if (ts.isBindingElement(element)) {
+        ids.push(...collectBindingNames(element.name));
+      }
+    }
+  }
+  return ids;
+}

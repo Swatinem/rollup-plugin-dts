@@ -1,6 +1,7 @@
 import type * as ESTree from "estree";
 import ts from "typescript";
 import {
+  collectBindingNames,
   convertExpression,
   createDeclaration,
   createIdentifier,
@@ -409,10 +410,8 @@ export class DeclarationScope {
       }
       if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
-          if (ts.isIdentifier(decl.name)) {
-            this.pushTypeVariable(decl.name);
-          } else {
-            throw new UnsupportedSyntaxError(decl, "non-Identifier name not supported");
+          for (const id of collectBindingNames(decl.name)) {
+            this.pushTypeVariable(id);
           }
         }
         continue;
